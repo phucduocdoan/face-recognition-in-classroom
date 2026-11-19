@@ -1,107 +1,147 @@
 import time
-from typing import List, Literal
+from typing import Dict, List, Optional, Sequence, Tuple
 import cv2
 import numpy as np
 
+from core.confirmation import RecognitionCounter
 from core.database import FaceIndexDatabase
+from core.decision import UNKNOWN, Decision, decide
 from core.resolver import LabelResolver
+
+# (index of the face in the batch, student label, score) for each student confirmed by a batch
+Confirmed = List[Tuple[int, str, float]]
+
+
+def _query(face_index: FaceIndexDatabase, embeddings: np.ndarray, top_k: int):
+    start_query = time.time()
+    results_batch = face_index.query_batch(embeddings, k=top_k)
+    return results_batch, 1.0 / (time.time() - start_query + 1e-6)
+
+
+def _draw_label(frame, x1, y1, text):
+    cv2.putText(frame, text, (x1, y1 - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 2)
 
 
 class FaceRecognizer:
+    """Method of the paper: open-set decision per face (tau, delta, rho over the top-K
+    neighbors), labels carried along ByteTrack tracks for display, and a student confirmed
+    present after n_min accepted recognitions at least min_gap seconds apart."""
+
     def __init__(self,
                  index_path: str,
                  label_path: str,
-                 dict_id_to_name: dict[str | int, str],
-                 frame_skip_recognition: int = 5,
-                 sim_threshold: float = 0.6,
-                 label_strategy: Literal['soft', 'hard'] = 'soft',
-                 majority_ratio: float = 0.5,
-                 vote_sim_threshold: float = 0.5,
-                 min_valid: int = 10,
-                 score_strategy: Literal['mean', 'max'] = 'max',
+                 dict_id_to_name: Dict[str, str],
+                 tau: float = 0.6,
+                 delta: float = 0.1,
+                 rho: float = 0.8,
                  top_k: int = 200,
+                 n_min: int = 3,
+                 min_gap: float = 2.0):
+
+        self.face_index = FaceIndexDatabase(dim=512, use_cosine=True)
+        self.face_index.load(index_path, label_path)
+        self.id_to_name = dict_id_to_name
+        self.tau = tau
+        self.delta = delta
+        self.rho = rho
+        self.top_k = top_k
+        self.counter = RecognitionCounter(n_min, min_gap)
+
+        self.track_decision: Dict[int, Decision] = {}  # track_id -> latest accepted decision
+
+    def recognize(self, embeddings: np.ndarray, track_ids: Sequence[int],
+                  video_time: float) -> Tuple[Confirmed, float]:
+        results_batch, fps_query = _query(self.face_index, embeddings, self.top_k)
+        confirmed = []
+        for idx, (track_id, results) in enumerate(zip(track_ids, results_batch)):
+            d = decide(results, self.tau, self.delta, self.rho)
+            if d.label == UNKNOWN:
+                continue
+            if track_id >= 0:
+                self.track_decision[int(track_id)] = d
+            if self.counter.add(d.label, video_time):
+                confirmed.append((idx, d.label, d.score))
+        return confirmed, fps_query
+
+    def confirmed_label(self, track_id: int) -> Optional[str]:
+        """Label of the track if that student is already confirmed present."""
+        d = self.track_decision.get(int(track_id))
+        return d.label if d is not None and d.label in self.counter.confirmed_at else None
+
+    def annotate_faces(self, frame, xyxy: np.ndarray, track_ids: Sequence[int]):
+        for (x1, y1, _, _), track_id in zip(xyxy.astype(int), track_ids):
+            d = self.track_decision.get(int(track_id))
+            if d is not None:
+                name = self.id_to_name.get(d.label, d.label) if self.id_to_name else d.label
+                _draw_label(frame, x1, y1, f"{name} T{track_id} Sim:{d.score:.2f}")
+        return frame
+
+
+class LegacyRecognizer:
+    """Recognizer of the first paper version (branch main), kept to reproduce its numbers.
+
+    The label is the majority of the top-K neighbors if it holds at least majority_ratio of
+    them, scored by its highest cosine. A track keeps its label and switches only when another
+    label scores sim_margin_update higher. A student is recorded the first time a track holds
+    the label with a score of at least sim_threshold.
+    """
+
+    def __init__(self,
+                 index_path: str,
+                 label_path: str,
+                 dict_id_to_name: Dict[str, str],
+                 sim_threshold: float = 0.6,
+                 majority_ratio: float = 0.7,
+                 top_k: int = 100,
                  sim_margin_update: float = 0.1):
 
         self.face_index = FaceIndexDatabase(dim=512, use_cosine=True)
         self.face_index.load(index_path, label_path)
         self.id_to_name = dict_id_to_name
-        self.frame_skip_recognition = frame_skip_recognition
         self.sim_threshold = sim_threshold
-        self.label_resolver = LabelResolver(label_strategy,
-                                            majority_ratio,
-                                            vote_sim_threshold,
-                                            min_valid,
-                                            score_strategy
-                                            )
+        self.label_resolver = LabelResolver('soft', majority_ratio, score_strategy='max')
         self.top_k = top_k
         self.sim_margin_update = sim_margin_update
 
-        self.best_face_memory = {}  # track_id -> (sim, label, emb)
-        self.face_id_map = {}  # track_id -> label
+        self.best_face_memory: Dict[int, Tuple[float, str]] = {}  # track_id -> (sim, label)
+        self.recorded = set()
 
-        self.label_to_global_id = {}  # Lưu map: {'user_123': 1, 'user_456': 2}
-        self.next_global_id = 1  # Bộ đếm ID bắt đầu từ 1
-
-    def query_embeddings(self, embeddings: List[np.ndarray]):
-        fps_query = 0.0
-        try:
-            batch = np.stack(embeddings).astype(np.float32)
-            start_query = time.time()
-            results_batch = self.face_index.query_batch(batch, k=self.top_k)
-            elapsed = time.time() - start_query
-            fps_query = 1.0 / (elapsed + 1e-6)
-
-            return results_batch, fps_query
-
-        except Exception as e:
-            print(f"Failed to query FAISS: {e}")
-            return None, fps_query
-
-    def resolve_labels(self, embeddings: List[np.ndarray], track_ids, results_batch, frame_count: int):
-        for idx, (track_id, emb) in enumerate(zip(track_ids, embeddings)):
-            results = results_batch[idx]
+    def recognize(self, embeddings: np.ndarray, track_ids: Sequence[int],
+                  video_time: float) -> Tuple[Confirmed, float]:
+        results_batch, fps_query = _query(self.face_index, embeddings, self.top_k)
+        for track_id, results in zip(track_ids, results_batch):
             best_label, best_sim = self.label_resolver(results)
-            prev_sim, prev_label, _ = self.best_face_memory.get(track_id, (-1, "unknown", None))
+            prev_sim, prev_label = self.best_face_memory.get(track_id, (-1, UNKNOWN))
 
-            if prev_label != "unknown":
+            if prev_label != UNKNOWN:
                 if best_label != prev_label and best_sim >= prev_sim + self.sim_margin_update:
-                    self.best_face_memory[track_id] = (best_sim, best_label, emb)
+                    self.best_face_memory[track_id] = (best_sim, best_label)
                 elif best_label == prev_label and best_sim > prev_sim:
-                    self.best_face_memory[track_id] = (best_sim, best_label, emb)
+                    self.best_face_memory[track_id] = (best_sim, best_label)
             else:
-                self.best_face_memory[track_id] = (best_sim, best_label, emb)
+                self.best_face_memory[track_id] = (best_sim, best_label)
 
-            if frame_count % self.frame_skip_recognition == 0:
-                self.face_id_map[track_id] = best_label if best_sim >= self.sim_threshold else "unknown"
+        confirmed = []
+        for idx, track_id in enumerate(track_ids):
+            sim, label = self.best_face_memory[track_id]
+            if label != UNKNOWN and label not in self.recorded and sim >= self.sim_threshold:
+                self.recorded.add(label)
+                confirmed.append((idx, label, sim))
+        return confirmed, fps_query
 
-            _, current_mem_label, _ = self.best_face_memory[track_id]
-            if current_mem_label != "unknown" and current_mem_label not in self.label_to_global_id:
-                self.label_to_global_id[current_mem_label] = self.next_global_id
-                self.next_global_id += 1
+    def _shown_label(self, track_id: int) -> Optional[Tuple[float, str]]:
+        sim, label = self.best_face_memory.get(int(track_id), (-1, UNKNOWN))
+        return (sim, label) if label != UNKNOWN and sim >= self.sim_threshold else None
 
-    def recognize(self, embeddings: List[np.ndarray], track_ids, frame_count: int):
-        results_batch, fps_query = self.query_embeddings(embeddings)
-        if results_batch is not None:
-            self.resolve_labels(embeddings, track_ids, results_batch, frame_count)
-        return fps_query
+    def confirmed_label(self, track_id: int) -> Optional[str]:
+        shown = self._shown_label(track_id)
+        return shown[1] if shown is not None and shown[1] in self.recorded else None
 
-    def annotate_faces(self, frame, boxes):
-        for box in boxes:
-            track_id = int(box.id) if box.id is not None else -1
-            x1, y1, x2, _ = map(int, box.xyxy[0])
-
-            sim_score, display_label, _ = self.best_face_memory.get(
-                track_id, (-1, "unknown", None)
-            )
-            shown_label = display_label if sim_score >= self.sim_threshold else None
-            shown_name = self.id_to_name.get(shown_label, shown_label) if self.id_to_name else shown_label
-
-            if shown_label is not None:
-                global_id = self.label_to_global_id.get(shown_label, f"T{track_id}")
-                text_display = f"{shown_name} (ID:{global_id}) Sim:{sim_score:.2f}"
-                cv2.putText(frame, text_display,
-                            (x1, y1 - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 2)
-            else:
-                pass
-
+    def annotate_faces(self, frame, xyxy: np.ndarray, track_ids: Sequence[int]):
+        for (x1, y1, _, _), track_id in zip(xyxy.astype(int), track_ids):
+            shown = self._shown_label(track_id)
+            if shown is not None:
+                sim, label = shown
+                name = self.id_to_name.get(label, label) if self.id_to_name else label
+                _draw_label(frame, x1, y1, f"{name} T{track_id} Sim:{sim:.2f}")
         return frame
