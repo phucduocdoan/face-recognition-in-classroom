@@ -1,142 +1,90 @@
-# Face Recognition Video Processor
+# Open-set student attendance from classroom video
 
-This project is a video-based face recognition system leveraging advanced Deep Learning techniques. The system integrates Face Detection, Face Embedding, and Face Recognition to identify individuals in videos, supporting both real-time and offline processing.
-
-## Demo Result
+Code for the paper "Open-Set Student Attendance from Classroom Video" (IJIES, under revision).
+Pipeline: YOLOv10m-face detection and ByteTrack, 5-point alignment, ArcFace R50 embedding,
+FAISS top-K search, an open-set decision (tau, delta, rho), and a confirmation rule that turns
+accepted faces into an attendance list.
 
 ![Result](assets/image.png)
 
-## Key Features
+## Setup
 
-- **Face Detection**: Uses YOLOv8-Face model for fast and accurate face detection.
-- **Feature Extraction**: Utilizes InsightFace (Buffalo_L) to generate face embedding vectors.
-- **Face Recognition**:
-  - Uses FAISS for high-speed similarity search.
-  - Supports multiple labeling strategies: `soft` (ratio-based), `hard` (voting-based).
-  - Tracking mechanism with label confidence updates over time.
-- **High Performance**:
-  - Supports GPU acceleration (CUDA).
-  - Optimized for batch processing.
-  - Configurable frame skipping to increase processing speed.
-- **Visual Display**:
-  - Draws bounding boxes and identified names on the video.
-  - Displays detailed FPS for each stage (Detect, Embed, Query).
-
-## Installation Requirements
-
-Ensure **Python 3.10+** is installed.
-
-This repo ships with `pyproject.toml` and `uv.lock`, so the recommended way to install and run is using **uv**.
-
-### Install uv (one-time)
+Python 3.10+ and [uv](https://docs.astral.sh/uv/). From the repo root:
 
 ```bash
-# Windows (PowerShell)
-powershell -ExecutionPolicy Bypass -c "irm https://astral.sh/uv/install.ps1 | iex"
-
-# macOS/Linux
-# curl -LsSf https://astral.sh/uv/install.sh | sh
+uv sync --extra dev          # creates .venv (torch, insightface, faiss-cpu, ultralytics, ...)
+.venv/bin/python -m pytest tests -q
 ```
 
-### Install dependencies
+Models:
+- Detector: `yolo_face/yolov10m-face.pt` (checkpoint from github.com/akanametov/yolo-face,
+  release 1.0.0, GPL-3.0; URLs, sha256 and citation in `yolo_face/SOURCES.md`). Weights are
+  gitignored; the v8, v11 and v12 m-size checkpoints are listed there too.
+- Embedder and landmark detector: insightface `buffalo_l` (w600k_r50 and det_10g), downloaded to
+  `~/.insightface` on first use.
 
-From the repo root (`face_recognition_all/`):
+## Pipeline
+
+1. **Detect and track**: YOLO-face on every frame, ByteTrack ids (`core/detector.py`).
+2. **Align** (`core/aligner.py`): SCRFD finds 5 landmarks in a 30% margin crop and the face is
+   warped to the ArcFace 112x112 template. Faces without landmarks are **skipped**, as in the
+   paper (`--keep_unaligned` falls back to resizing the box; `--no_align` disables alignment).
+3. **Embed** (`core/embedder.py`): ArcFace R50, 512-d, L2-normalized, on one frame in
+   `--frame_skip_recognition` (default 5).
+4. **Search** (`core/database.py`): FAISS `IndexFlatIP`, top-K neighbors (K = 200).
+5. **Decide** (`core/decision.py`): the best identity c* is accepted if its cosine is at least
+   tau, it beats the runner-up by at least delta, and it holds at least a share rho of the K
+   neighbors. Otherwise the face is unknown. tau only is B0, plus delta is B1, plus rho is B2.
+6. **Confirm** (`core/confirmation.py`, `core/recognizer.py`):
+   - B0-B2, B4: present after n_min accepted faces at least min_gap seconds apart
+     (n_min = 1, min_gap = 0 is B0-B2).
+   - B3 (`--rule B3 --d_min S`): present after S seconds on screen; a track keeps the label of its
+     latest accepted face, and overlapping coverage counts once.
+7. **Attendance output** (`core/attendance_db.py`): SQLite plus CSV under `output/attendance/`,
+   with wall-clock times and the video time (seconds from video start) of first and last sighting.
+
+## Run online
 
 ```bash
-uv sync
+.venv/bin/python main.py \
+  --input_video_path video.mp4 --output_video_path result.mp4 \
+  --face_detector_model_path yolo_face/yolov10m-face.pt \
+  --face_index_path gallery.index --face_label_path gallery.pkl --id_to_name_path id2name.json \
+  --preset paper_b2
 ```
 
-### Run
+Defaults are the paper's pre-calibration values (tau 0.6, delta 0.1, rho 0.8, K 200, n_min 3,
+min_gap 2 s). `--preset paper_b0 ... paper_b4` loads the frozen operating points instead, e.g.
+paper_b2 = tau 0.62, delta 0.20, rho 0.8, K 200, n_min 1, min_gap 0; options given explicitly
+override the preset. `--legacy` reproduces the first paper version (see
+`config/settings.py`). Build the enrollment index with
+`build_gallery.py --gallery_dir <label>/<crops> --index_path ... --label_path ...`.
+
+## Offline workflow
+
+Evaluation runs on logs instead of video, so decision rules can be replayed without the GPU.
 
 ```bash
-uv run python main.py \
-  --input_video_path "path/to/video.mp4" \
-  --output_video_path "result.mp4" \
-  --face_detector_model_path "yolo_face/yolov8m-face.pt" \
-  --face_index_path "path/to/face.index" \
-  --face_label_path "path/to/face_labels.pkl" \
-  --id_to_name_path "path/to/id2name.json" \
-  --device "cuda"
+# 1. one log per video: detections, tracks, alignment flag, embeddings (GPU)
+.venv/bin/python extract.py --video clip.mp4 --out_dir downloads/logs/<clip> \
+  --face_detector_model_path yolo_face/yolov10m-face.pt
+# 2. analyses on the logs (CPU)
+.venv/bin/python -m analysis.replay  ...   # B0-B4 rules, grids, presets, session union over cameras
+.venv/bin/python -m analysis.quality ...   # face size and quality per camera and time of day
+.venv/bin/python -m analysis.pairs   ...   # label-free track-pair verification benchmark
 ```
 
-*Note: If you do not have a GPU, set `--device cpu` and use a CPU ONNXRuntime build if needed.*
+Each module documents its options in its docstring (`python -m analysis.<name> --help`).
+`scripts/clean_gallery.py` applies the paper's four gallery-cleaning steps as a manifest.
+Data under `downloads/` is biometric and gitignored; never commit it.
 
-## Project Structure
+## Layout
 
 ```
-.
-├── config/
-│   └── settings.py            # Configuration parameters for the system
-├── core/
-│   ├── database.py            # Manages face vector database (FAISS)
-│   ├── detector.py            # Face detection module (YOLO)
-│   ├── embedder.py            # Feature extraction module (InsightFace)
-│   ├── recognizer.py          # Recognition module and label logic
-│   └── resolver.py            # Resolves label conflicts (Voting, Soft/Hard strategies)
-├── utils/
-│   ├── display.py             # Display FPS on screen
-│   └── file_utils.py          # Utility functions (load json, etc.)
-├── yolo_face/                 # Contains YOLOv8-Face model
-├── main.py                    # Main class for video processing (Entry point)
-└── requirements.txt           # Project dependencies
+config/settings.py   RecognitionConfig, PRESETS, CLI options
+core/                detector, aligner, embedder, database, decision, confirmation, recognizer,
+                     attendance_db
+analysis/            offline replay and evaluation on extract.py logs
+extract.py           dump per-face logs of a video      build_gallery.py   build the FAISS index
+main.py              online pipeline                    tests/             pytest suite
 ```
-
-## Usage Guide
-
-### 1. Prepare Data
-You need the following data files:
-- **Face Detection Model**: E.g., `yolov8n-face.pt`.
-- **Face Database**:
-  - FAISS index file (`.index`).
-  - Label file (`.pkl`).
-  - ID-to-name mapping file (`.json`).
-
-### 2. Run the Program
-
-You can run the `main.py` file directly. Parameters can be modified directly in the file or passed via command line (if `argparse` is implemented).
-
-Example running via command line:
-
-```bash
-python main.py \
-  --input_video_path "path/to/video.mp4" \
-  --output_video_path "result.mp4" \
-  --face_detector_model_path "yolo_face/yolov8n-face.pt" \
-  --face_index_path "data/face.index" \
-  --face_label_path "data/face_labels.pkl" \
-  --id_to_name_path "data/id2name.json" \
-  --device "cuda"
-```
-
-Or modify the `if __name__ == '__main__':` section in `main.py`:
-
-```python
-args.input_video_path = r"path/to/video.mp4"
-args.output_video_path = 'output_video.mp4'
-# ... other parameters
-```
-
-### 3. Configuration (`config/settings.py`)
-
-You can fine-tune recognition parameters for optimal results:
-
-- `frame_skip_tracking`: Number of frames to skip tracking (reduces detection load).
-- `frame_skip_recognition`: Number of frames to skip recognition (reduces embedding/query load).
-- `sim_threshold`: Similarity threshold (cosine similarity) to accept a face (e.g., 0.6).
-- `label_strategy`: Label assignment strategy (`soft` or `hard`).
-- `top_k`: Number of nearest vectors to search in FAISS.
-
-## Module Details
-
-- **`FaceIndexDatabase`**: Wrapper for FAISS, supports saving/loading and querying vectors. Supports both L2 distance and Cosine similarity.
-- **`FaceEmbedder`**: Uses `insightface` to vectorize faces. Includes a mechanism to filter low-quality faces based on vector norm.
-- **`FaceRecognizer`**: Manages the recognition flow, combining results from FAISS and tracking logic to provide the most stable label for each track ID.
-- **`LabelResolver`**: Makes the final label decision based on the list of search results from FAISS (noise handling, voting).
-
-## Notes
-
-- Ensure paths to model and data files are correct.
-- If you encounter errors related to CUDA/GPU, check your PyTorch and NVIDIA Driver installation.
-
----
-*Project developed for internship and research purposes.*

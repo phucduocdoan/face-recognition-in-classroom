@@ -3,8 +3,10 @@ import json
 from dataclasses import asdict
 from pathlib import Path
 from datetime import datetime
+from typing import Optional
 
 import cv2
+import numpy as np
 import torch
 
 from core.aligner import FaceAligner
@@ -71,6 +73,9 @@ class FaceRecognitionProcessor:
                 config.top_k,
                 config.n_min,
                 config.min_gap,
+                rule=config.rule,
+                d_min=config.d_min,
+                skip_unaligned=config.skip_unaligned,
             )
 
         self.fps_display = FPSDisplay(buffer_size=10)
@@ -112,7 +117,8 @@ class FaceRecognitionProcessor:
             return None
     
     def _save_attendance_record(self, label: str, student_name: str, 
-                               face_crop, track_id: int, confidence: float):
+                               face_crop, track_id: int, confidence: float,
+                               video_time: Optional[float] = None):
         """
         Save attendance record ke database
         
@@ -132,7 +138,8 @@ class FaceRecognitionProcessor:
                 student_id=label,
                 student_name=student_name,
                 image_path=image_path,
-                confidence=float(confidence)  # numpy float32 would be stored as a BLOB
+                confidence=float(confidence),  # numpy float32 would be stored as a BLOB
+                first_seen_video_sec=video_time,
             )
             
             if record_id > 0:
@@ -141,7 +148,7 @@ class FaceRecognitionProcessor:
         except Exception as e:
             print(f"❌ Error saving attendance record: {e}")
 
-    def _update_last_seen_times(self, track_ids):
+    def _update_last_seen_times(self, track_ids, video_time: Optional[float] = None):
         """
         Update last_seen_time for confirmed students whose track is still in this frame
 
@@ -155,7 +162,8 @@ class FaceRecognitionProcessor:
             for track_id in track_ids:
                 label = self.recognizer.confirmed_label(track_id)
                 if label is not None:
-                    self.attendance_db.update_last_seen_time(session_id, label, current_time)
+                    self.attendance_db.update_last_seen_time(
+                        session_id, label, current_time, last_seen_video_sec=video_time)
 
         except Exception as e:
             print(f"❌ Error updating last_seen_times: {e}")
@@ -211,6 +219,8 @@ class FaceRecognitionProcessor:
         out = cv2.VideoWriter(self.output_video_path, cv2.VideoWriter_fourcc(*'mp4v'), fps, (w, h))
 
         self.fps_display.fps_video = fps
+        if isinstance(self.recognizer, FaceRecognizer) and self.recognizer.by_track_time:
+            self.recognizer.counter.interval = self.config.frame_skip_recognition / fps
 
         frame_count = 0
         fps_detect_last, fps_embed_last, fps_query_last = 0.0, 0.0, 0.0
@@ -230,7 +240,9 @@ class FaceRecognitionProcessor:
 
                     if len(xyxy) > 0:
                         if frame_count % self.config.frame_skip_recognition == 0:
-                            faces = [self.aligner.align(frame, box)[0] for box in xyxy]
+                            aligned_faces = [self.aligner.align(frame, box) for box in xyxy]
+                            faces = [face for face, _ in aligned_faces]
+                            is_aligned = np.array([ok for _, ok in aligned_faces])
                             # The first version fed RGB although get_feat expects BGR.
                             model_input = ([cv2.cvtColor(f, cv2.COLOR_BGR2RGB) for f in faces]
                                            if self.config.legacy else faces)
@@ -240,13 +252,15 @@ class FaceRecognitionProcessor:
                                 kept_ids = track_ids[keep]
                                 kept_faces = [face for face, k in zip(faces, keep) if k]
                                 confirmed, fps_query_last = self.recognizer.recognize(
-                                    embeddings[keep], kept_ids, frame_count / fps)
+                                    embeddings[keep], kept_ids, frame_count / fps,
+                                    aligned=is_aligned[keep] if self.aligner.enabled else None)
                                 for idx, label, score in confirmed:
                                     name = self.id_to_name.get(label, label) if self.id_to_name else label
                                     self._save_attendance_record(label, name, kept_faces[idx],
-                                                                 int(kept_ids[idx]), score)
+                                                                 int(kept_ids[idx]), score,
+                                                                 frame_count / fps)
 
-                        self._update_last_seen_times(track_ids)
+                        self._update_last_seen_times(track_ids, frame_count / fps)
                         draw_boxes(frame, xyxy)
                         self.recognizer.annotate_faces(frame, xyxy, track_ids)
 

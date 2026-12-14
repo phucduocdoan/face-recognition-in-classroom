@@ -73,3 +73,14 @@ output/attendance_images/
 
 # Jupyter Notebooks (optional, sometimes we want to keep them, sometimes not)
 .ipynb_checkpoints
+
+# Model weights (downloaded, see yolo_face/SOURCES.md)
+yolo_face/*.pt
+yolo_face/*.onnx
+*.ckpt
+models/embedders/**/*.ckpt
+
+# Unpublished manuscript, reviews and notes derived from them (repo is public)
+*.docx
+notes/paper_notes.md
+notes/response_letter_draft.md

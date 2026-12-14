@@ -3,7 +3,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import cv2
 import numpy as np
 
-from core.confirmation import RecognitionCounter
+from core.confirmation import EPS, RecognitionCounter
 from core.database import FaceIndexDatabase
 from core.decision import UNKNOWN, Decision, decide
 from core.resolver import LabelResolver
@@ -22,10 +22,54 @@ def _draw_label(frame, x1, y1, text):
     cv2.putText(frame, text, (x1, y1 - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 2)
 
 
+class TrackTimeCounter:
+    """Online rule B3: a student is present after d_min seconds on screen.
+
+    Same result as core.confirmation.confirm_by_track_time on the observations added so far
+    (observations must come in time order). A track takes the label of its latest accepted
+    recognition and keeps it on later observations, including rejected ones; each covers
+    [time, time + interval) and overlapping coverage of one student counts once.
+    """
+
+    def __init__(self, d_min: float, interval: float):
+        self.d_min = d_min
+        self.interval = interval
+        self.track_label: Dict[int, str] = {}
+        self.covered: Dict[str, float] = {}
+        self.end: Dict[str, float] = {}
+        self.confirmed_at: Dict[str, float] = {}
+
+    def add(self, track_id: int, label: str, time: float) -> Optional[str]:
+        """Adds one observation (label may be UNKNOWN); returns a newly confirmed label."""
+        if track_id < 0:  # untracked face: nothing to carry
+            carried = label if label != UNKNOWN else None
+        else:
+            if label != UNKNOWN:
+                self.track_label[track_id] = label
+            carried = self.track_label.get(track_id)
+        if carried is None:
+            return None
+        stop = time + self.interval
+        self.covered[carried] = self.covered.get(carried, 0.0) + max(
+            0.0, stop - max(time, self.end.get(carried, -float('inf'))))
+        self.end[carried] = max(stop, self.end.get(carried, stop))
+        if carried not in self.confirmed_at and self.covered[carried] >= self.d_min - EPS:
+            self.confirmed_at[carried] = time
+            return carried
+        return None
+
+
 class FaceRecognizer:
     """Method of the paper: open-set decision per face (tau, delta, rho over the top-K
-    neighbors), labels carried along ByteTrack tracks for display, and a student confirmed
-    present after n_min accepted recognitions at least min_gap seconds apart."""
+    neighbors), labels carried along ByteTrack tracks for display, and attendance by one of
+    two confirmation rules.
+
+    Default (B0-B2, B4): a student is confirmed after n_min accepted recognitions at least
+    min_gap seconds apart. rule="B3": confirmed after d_min seconds on screen, where a track
+    keeps its label through rejected faces and each recognition covers `interval` seconds
+    (frame_skip_recognition / fps). With skip_unaligned, faces flagged as not aligned in
+    `recognize` are dropped before the search, as the paper does.
+    """
 
     def __init__(self,
                  index_path: str,
@@ -36,7 +80,11 @@ class FaceRecognizer:
                  rho: float = 0.8,
                  top_k: int = 200,
                  n_min: int = 3,
-                 min_gap: float = 2.0):
+                 min_gap: float = 2.0,
+                 rule: str = 'B4',
+                 d_min: float = 1.0,
+                 interval: float = 0.2,
+                 skip_unaligned: bool = True):
 
         self.face_index = FaceIndexDatabase(dim=512, use_cosine=True)
         self.face_index.load(index_path, label_path)
@@ -45,21 +93,38 @@ class FaceRecognizer:
         self.delta = delta
         self.rho = rho
         self.top_k = top_k
-        self.counter = RecognitionCounter(n_min, min_gap)
+        self.skip_unaligned = skip_unaligned
+        self.by_track_time = rule == 'B3'
+        self.counter = (TrackTimeCounter(d_min, interval) if self.by_track_time
+                        else RecognitionCounter(n_min, min_gap))
 
         self.track_decision: Dict[int, Decision] = {}  # track_id -> latest accepted decision
 
     def recognize(self, embeddings: np.ndarray, track_ids: Sequence[int],
-                  video_time: float) -> Tuple[Confirmed, float]:
-        results_batch, fps_query = _query(self.face_index, embeddings, self.top_k)
+                  video_time: float,
+                  aligned: Optional[Sequence[bool]] = None) -> Tuple[Confirmed, float]:
+        """Returns the students confirmed by this batch as (face index, label, score).
+
+        aligned flags each face (FaceAligner.align); with skip_unaligned the others are skipped.
+        """
+        keep = (np.flatnonzero(np.asarray(aligned, dtype=bool))
+                if aligned is not None and self.skip_unaligned
+                else np.arange(len(embeddings)))
+        if len(keep) == 0:
+            return [], 0.0
+        results_batch, fps_query = _query(self.face_index, embeddings[keep], self.top_k)
         confirmed = []
-        for idx, (track_id, results) in enumerate(zip(track_ids, results_batch)):
+        for idx, results in zip(keep, results_batch):
+            idx, track_id = int(idx), int(track_ids[idx])
             d = decide(results, self.tau, self.delta, self.rho)
-            if d.label == UNKNOWN:
-                continue
-            if track_id >= 0:
-                self.track_decision[int(track_id)] = d
-            if self.counter.add(d.label, video_time):
+            if d.label != UNKNOWN and track_id >= 0:
+                self.track_decision[track_id] = d
+            if self.by_track_time:
+                label = self.counter.add(track_id, d.label, video_time)
+                if label is not None:
+                    score = self.track_decision[track_id].score if track_id >= 0 else d.score
+                    confirmed.append((idx, label, score))
+            elif d.label != UNKNOWN and self.counter.add(d.label, video_time):
                 confirmed.append((idx, d.label, d.score))
         return confirmed, fps_query
 
@@ -107,7 +172,7 @@ class LegacyRecognizer:
         self.recorded = set()
 
     def recognize(self, embeddings: np.ndarray, track_ids: Sequence[int],
-                  video_time: float) -> Tuple[Confirmed, float]:
+                  video_time: float, aligned=None) -> Tuple[Confirmed, float]:
         results_batch, fps_query = _query(self.face_index, embeddings, self.top_k)
         for track_id, results in zip(track_ids, results_batch):
             best_label, best_sim = self.label_resolver(results)

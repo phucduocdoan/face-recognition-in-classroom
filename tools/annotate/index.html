@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Face box annotation</title>
+<style>
+body{margin:0;font:13px system-ui,sans-serif;background:#222;color:#ddd;display:flex;flex-direction:column;height:100vh}
+#bar{padding:6px 10px;background:#333;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+#cv{flex:1;min-height:0;position:relative}canvas{position:absolute;left:0;top:0;width:100%;height:100%}
+#help{padding:4px 10px;background:#2b2b2b;color:#999;font-size:12px}
+#login{position:fixed;inset:0;background:#222e;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:10px;z-index:9}
+button,input{font:inherit}kbd{background:#555;padding:0 4px;border-radius:3px}
+.ok{color:#7d7}.no{color:#e88}
+</style></head><body>
+<div id="login"><div>Annotator name (letters, digits, - _):</div><input id="who" maxlength="32"><button id="go">Start</button></div>
+<div id="bar"><b id="fid"></b><span id="prog"></span><span id="cnt"></span><span id="sel"></span><span id="zoom"></span><span id="st" class="ok"></span></div>
+<div id="cv"><canvas id="c"></canvas></div>
+<div id="help">Drag: new box | drag box: move | drag handles: resize | wheel: zoom | right-drag or Space+drag: pan |
+<kbd>Del</kbd>/<kbd>X</kbd> delete | <kbd>1</kbd> occluded <kbd>2</kbd> profile <kbd>3</kbd> uncertain <kbd>4</kbd> too_small |
+<kbd>Tab</kbd> next box | <kbd>Ctrl+Z</kbd> undo | <kbd>F</kbd> fit | <kbd>+</kbd>/<kbd>-</kbd> zoom | <kbd>N</kbd>/<kbd>Enter</kbd> mark reviewed + next | <kbd>P</kbd> prev | <kbd>J</kbd> next unreviewed</div>
+<script>
+const FLAGS=['occluded','profile','too_small','uncertain'], KEYS={'1':'occluded','2':'profile','4':'too_small','3':'uncertain'};
+const $=id=>document.getElementById(id), cv=$('c'), ctx=cv.getContext('2d');
+let who='', ids=[], idx=0, reviewed=new Set(), img=null, boxes=[], sel=-1, undo=[], saveT=null, dirty=false;
+let s=1, ox=0, oy=0, drag=null, space=false, mouse={x:0,y:0}, cur=null;
+const H=6; // handle half-size in screen px
+
+async function api(path,opt){const r=await fetch(path,opt);if(!r.ok)throw new Error(path+' '+r.status);return r.json();}
+$('go').onclick=start; $('who').onkeydown=e=>{if(e.key==='Enter')start();}; $('who').value=localStorage.getItem('annotator')||'';
+async function start(){
+  const n=$('who').value.trim(); if(!/^[A-Za-z0-9_-]{1,32}$/.test(n)){alert('Invalid name');return;}
+  who=n; localStorage.setItem('annotator',who); $('login').style.display='none';
+  ids=await api('/api/frames'); reviewed=new Set((await api('/api/progress?annotator='+who)).reviewed);
+  const first=ids.findIndex(i=>!reviewed.has(i)); await load(first<0?0:first);
+}
+function img_load(src){return new Promise((res,rej)=>{const i=new Image();i.onload=()=>res(i);i.onerror=rej;i.src=src;});}
+async function load(i){
+  await flush(); idx=Math.max(0,Math.min(ids.length-1,i));
+  const id=ids[idx]; const [im,lab]=await Promise.all([img_load('/frames/'+id+'.jpg'),api('/api/label?annotator='+who+'&frame='+id)]);
+  img=im; boxes=(lab.boxes||[]).map(b=>({...b})); sel=-1; undo=[]; fit(); status('');
+  if(idx+1<ids.length) new Image().src='/frames/'+ids[idx+1]+'.jpg';
+  info(); draw();
+}
+function info(){
+  $('fid').textContent=ids[idx]+' ('+img.naturalWidth+'x'+img.naturalHeight+')';
+  $('prog').textContent='frame '+(idx+1)+'/'+ids.length+' | reviewed '+reviewed.size+'/'+ids.length+(reviewed.has(ids[idx])?' [this: reviewed]':'');
+  $('cnt').textContent=boxes.length+' boxes'; $('zoom').textContent='zoom '+s.toFixed(2)+'x';
+  const b=boxes[sel]; $('sel').textContent=b?('box '+Math.round(b.x2-b.x1)+'x'+Math.round(b.y2-b.y1)+' px ['+FLAGS.filter(f=>b[f]).join(',')+']'):'';
+}
+function status(t,bad){$('st').textContent=t;$('st').className=bad?'no':'ok';}
+function snapshot(){undo.push(JSON.stringify(boxes)); if(undo.length>100)undo.shift();}
+function changed(){dirty=true;status('unsaved...');clearTimeout(saveT);saveT=setTimeout(flush,400);info();draw();}
+async function flush(rev){
+  clearTimeout(saveT); if(!dirty&&rev===undefined)return; if(!img)return;
+  const id=ids[idx]; const isRev=rev===true||reviewed.has(id);
+  const body={width:img.naturalWidth,height:img.naturalHeight,reviewed:isRev,boxes};
+  try{await api('/api/label?annotator='+who+'&frame='+id,{method:'PUT',body:JSON.stringify(body)});
+    dirty=false; if(isRev)reviewed.add(id); status('saved '+new Date().toLocaleTimeString());}
+  catch(e){status('SAVE FAILED: '+e.message,true);}
+}
+function resize(){const r=$('cv').getBoundingClientRect();cv.width=r.width;cv.height=r.height;draw();}
+window.onresize=resize;
+function fit(){resize();if(!img)return;s=Math.min(cv.width/img.naturalWidth,cv.height/img.naturalHeight);ox=(cv.width-img.naturalWidth*s)/2;oy=(cv.height-img.naturalHeight*s)/2;}
+const toImg=(x,y)=>[(x-ox)/s,(y-oy)/s];
+function zoomAt(x,y,f){const [ix,iy]=toImg(x,y);s=Math.max(0.05,Math.min(40,s*f));ox=x-ix*s;oy=y-iy*s;info();draw();}
+function draw(){
+  ctx.clearRect(0,0,cv.width,cv.height); if(!img)return;
+  ctx.imageSmoothingEnabled=s<2; ctx.drawImage(img,ox,oy,img.naturalWidth*s,img.naturalHeight*s);
+  boxes.forEach((b,i)=>{
+    const x=ox+b.x1*s,y=oy+b.y1*s,w=(b.x2-b.x1)*s,h=(b.y2-b.y1)*s;
+    ctx.lineWidth=i===sel?2:1; ctx.strokeStyle=b.uncertain||b.too_small?'#fb0':b.occluded?'#f6f':b.profile?'#6cf':'#3f3';
+    if(i===sel)ctx.strokeStyle='#fff'; ctx.strokeRect(x,y,w,h);
+    if(i===sel){ctx.fillStyle='#fff';for(const [hx,hy] of handles(b))ctx.fillRect(hx-H/2,hy-H/2,H,H);}
+  });
+  if(cur){ctx.strokeStyle='#ff0';ctx.setLineDash([4,3]);ctx.strokeRect(ox+cur.x1*s,oy+cur.y1*s,(cur.x2-cur.x1)*s,(cur.y2-cur.y1)*s);ctx.setLineDash([]);}
+}
+function handles(b){const x1=ox+b.x1*s,y1=oy+b.y1*s,x2=ox+b.x2*s,y2=oy+b.y2*s,mx=(x1+x2)/2,my=(y1+y2)/2;
+  return [[x1,y1],[mx,y1],[x2,y1],[x2,my],[x2,y2],[mx,y2],[x1,y2],[x1,my]];}
+const HN=[[1,1,0,0],[0,1,0,0],[0,1,1,0],[0,0,1,0],[0,0,1,1],[0,0,0,1],[1,0,0,1],[1,0,0,0]]; // which edges: [x1,y1,x2,y2]
+function hitHandle(x,y){if(sel<0)return -1;const hs=handles(boxes[sel]);for(let i=0;i<8;i++)if(Math.abs(hs[i][0]-x)<=H&&Math.abs(hs[i][1]-y)<=H)return i;return -1;}
+function hitBox(x,y){const [ix,iy]=toImg(x,y);let best=-1,ba=1e18;
+  boxes.forEach((b,i)=>{if(ix>=b.x1&&ix<=b.x2&&iy>=b.y1&&iy<=b.y2){const a=(b.x2-b.x1)*(b.y2-b.y1);if(a<ba){ba=a;best=i;}}});return best;}
+const clampX=v=>Math.max(0,Math.min(img.naturalWidth,v)), clampY=v=>Math.max(0,Math.min(img.naturalHeight,v));
+function pos(e){const r=cv.getBoundingClientRect();return [e.clientX-r.left,e.clientY-r.top];}
+cv.oncontextmenu=e=>e.preventDefault();
+cv.onmousedown=e=>{
+  if(!img)return; const [x,y]=pos(e);
+  if(e.button!==0||space){drag={t:'pan',x,y,ox,oy};return;}
+  const hh=hitHandle(x,y);
+  if(hh>=0){snapshot();drag={t:'resize',h:HN[hh]};return;}
+  const hb=hitBox(x,y);
+  if(hb>=0){sel=hb;snapshot();const [ix,iy]=toImg(x,y);drag={t:'move',ix,iy,b:{...boxes[hb]},moved:false};info();draw();return;}
+  sel=-1;const [ix,iy]=toImg(x,y);drag={t:'new',ix:clampX(ix),iy:clampY(iy)};info();draw();
+};
+window.onmousemove=e=>{
+  const [x,y]=pos(e); mouse={x,y}; if(!drag)return;
+  const [ix,iy]=toImg(x,y);
+  if(drag.t==='pan'){ox=drag.ox+x-drag.x;oy=drag.oy+y-drag.y;}
+  else if(drag.t==='new'){cur={x1:Math.min(drag.ix,clampX(ix)),y1:Math.min(drag.iy,clampY(iy)),x2:Math.max(drag.ix,clampX(ix)),y2:Math.max(drag.iy,clampY(iy))};}
+  else if(drag.t==='move'){const b=boxes[sel],o=drag.b,w=o.x2-o.x1,h=o.y2-o.y1;
+    b.x1=Math.max(0,Math.min(img.naturalWidth-w,o.x1+ix-drag.ix));b.y1=Math.max(0,Math.min(img.naturalHeight-h,o.y1+iy-drag.iy));b.x2=b.x1+w;b.y2=b.y1+h;drag.moved=true;}
+  else if(drag.t==='resize'){const b=boxes[sel],[a,c,d,f]=drag.h;
+    if(a)b.x1=Math.min(clampX(ix),b.x2-1); if(c)b.y1=Math.min(clampY(iy),b.y2-1);
+    if(d)b.x2=Math.max(clampX(ix),b.x1+1); if(f)b.y2=Math.max(clampY(iy),b.y1+1);}
+  info();draw();
+};
+window.onmouseup=()=>{
+  if(!drag)return; const d=drag; drag=null;
+  if(d.t==='new'&&cur){if(cur.x2-cur.x1>=3&&cur.y2-cur.y1>=3){snapshot();boxes.push({...cur,occluded:false,profile:false,too_small:false,uncertain:false});sel=boxes.length-1;changed();}cur=null;draw();}
+  else if(d.t==='move'){if(d.moved)changed();else{undo.pop();draw();}}
+  else if(d.t==='resize')changed();
+};
+cv.onwheel=e=>{e.preventDefault();const [x,y]=pos(e);zoomAt(x,y,e.deltaY<0?1.2:1/1.2);};
+window.onkeydown=e=>{
+  if(!img||e.target.tagName==='INPUT')return;
+  const k=e.key;
+  if(k===' '){space=true;e.preventDefault();return;}
+  if((e.ctrlKey||e.metaKey)&&k.toLowerCase()==='z'){e.preventDefault();if(undo.length){boxes=JSON.parse(undo.pop());sel=-1;changed();}return;}
+  if(k==='Delete'||k==='Backspace'||k.toLowerCase()==='x'){if(sel>=0){snapshot();boxes.splice(sel,1);sel=-1;changed();}return;}
+  if(KEYS[k]){if(sel>=0){snapshot();boxes[sel][KEYS[k]]=!boxes[sel][KEYS[k]];changed();}return;}
+  if(k==='Tab'){e.preventDefault();if(boxes.length){sel=(sel+(e.shiftKey?-1:1)+boxes.length)%boxes.length;info();draw();}return;}
+  if(k==='Escape'){sel=-1;info();draw();return;}
+  if(k.toLowerCase()==='f'){fit();info();draw();return;}
+  if(k==='+'||k==='='){zoomAt(cv.width/2,cv.height/2,1.25);return;}
+  if(k==='-'){zoomAt(cv.width/2,cv.height/2,1/1.25);return;}
+  if(k==='Enter'||k.toLowerCase()==='n'){flush(true).then(()=>load(idx+1));return;}
+  if(k==='ArrowRight'){load(idx+1);return;}
+  if(k.toLowerCase()==='p'||k==='ArrowLeft'){load(idx-1);return;}
+  if(k.toLowerCase()==='j'){const n=ids.findIndex((i,j)=>j>idx&&!reviewed.has(i));if(n>=0)load(n);return;}
+};
+window.onkeyup=e=>{if(e.key===' ')space=false;};
+window.onbeforeunload=()=>{if(dirty)return 'unsaved';};
+</script></body></html>

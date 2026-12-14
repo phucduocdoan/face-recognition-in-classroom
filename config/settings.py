@@ -1,5 +1,19 @@
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from typing import Dict
+
+# Frozen operating points of the paper (notes/paper_notes.md, section 1.7, Table 6; K = 200 from
+# section 1.3 item 5; B3 D_min = 1 s and B4 N_min = 1, g = 0 from the Table 6 footnote).
+# analysis/replay.py imports this table. Online, a preset also sets n_min = 1 and min_gap = 0
+# unless it names them, so B0-B2 confirm on the first accepted face as in the paper.
+PRESETS: Dict[str, dict] = {
+    "paper_b0": dict(rule="B0", tau=0.74, delta=0.0, rho=0.0, top_k=200),
+    "paper_b1": dict(rule="B1", tau=0.70, delta=0.16, rho=0.0, top_k=200),
+    "paper_b2": dict(rule="B2", tau=0.62, delta=0.20, rho=0.8, top_k=200),
+    "paper_b3": dict(rule="B3", tau=0.62, delta=0.20, rho=0.8, top_k=200, d_min=1.0),
+    "paper_b4": dict(rule="B4", tau=0.62, delta=0.20, rho=0.8, top_k=200, n_min=1, min_gap=0.0),
+}
+ONLINE_PRESET_DEFAULTS = dict(n_min=1, min_gap=0.0)
 
 
 @dataclass
@@ -31,12 +45,28 @@ class RecognitionConfig:
         Accepted recognitions needed to confirm a student present.
     min_gap : float
         Seconds between two recognitions for both to count toward n_min.
+    rule : str
+        Confirmation rule. "B3" confirms a student after d_min seconds on screen, with labels
+        carried along tracks (core.confirmation.confirm_by_track_time). Any other value
+        (B0, B1, B2, B4) counts accepted recognitions with n_min and min_gap; B0-B2 only differ
+        from B4 in their tau, delta, rho and n_min = 1, min_gap = 0, which a preset sets.
+    d_min : float
+        Seconds on screen that confirm a student under rule B3.
+    skip_unaligned : bool
+        Faces without 5 landmarks are not recognized (the paper). False resizes the box and
+        recognizes it anyway (the old fallback). Has no effect with align off or legacy.
     legacy : bool
         Run the pipeline of the first paper version (branch main) to reproduce its numbers:
         resized box fed as RGB, majority vote, attendance at the first recognition. tau, rho
         and delta then act as its sim_threshold, majority_ratio and sim_margin_update;
         align, n_min and min_gap are ignored. That version ran with
         --frame_skip_recognition 12 --top_k 100 --rho 0.7.
+
+    Defaults are the pre-calibration values of the paper (tau 0.6, delta 0.1, rho 0.8, K 200,
+    n_min 3, min_gap 2 s, rule B4), not the frozen operating point. The frozen points are the
+    PRESETS (paper_b0 ... paper_b4); apply one with config_from_preset or --preset, e.g.
+    paper_b2 = tau 0.62, delta 0.20, rho 0.8, K 200, n_min 1, min_gap 0. Without a preset
+    nothing changes; options given on the command line override the preset.
     """
 
     frame_skip_tracking: int = 1
@@ -50,41 +80,76 @@ class RecognitionConfig:
     top_k: int = 200
     n_min: int = 3
     min_gap: float = 2.0
+    rule: str = "B4"
+    d_min: float = 1.0
+    skip_unaligned: bool = True
     legacy: bool = False
 
 
+def config_from_preset(name: str, **overrides) -> RecognitionConfig:
+    """RecognitionConfig of a paper preset; overrides replace single fields."""
+    values = {**ONLINE_PRESET_DEFAULTS, **PRESETS[name], **overrides}
+    return replace(RecognitionConfig(), **values)
+
+
+class _Explicit(argparse.Action):
+    """Stores the value like 'store' and remembers that the user gave the option."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if self.nargs == 0:
+            values = self.const
+        setattr(namespace, self.dest, values)
+        namespace.explicit = getattr(namespace, "explicit", set()) | {self.dest}
+
+
 def add_recognition_args(parser: argparse.ArgumentParser):
-    """Adds every RecognitionConfig field as a CLI option with the same default."""
+    """Adds every RecognitionConfig field as a CLI option with the same default, and --preset."""
     defaults = RecognitionConfig()
-    parser.add_argument('--frame_skip_tracking', type=int, default=defaults.frame_skip_tracking,
-                        help='Detect and track on one frame in every N')
-    parser.add_argument('--frame_skip_recognition', type=int, default=defaults.frame_skip_recognition,
-                        help='Recognize on one frame in every N')
-    parser.add_argument('--det_conf', type=float, default=defaults.det_conf,
-                        help='Detector confidence threshold')
-    parser.add_argument('--no_align', dest='align', action='store_false',
-                        help='Resize the detector box instead of 5-point alignment (ablation)')
-    parser.add_argument('--norm_threshold', type=float, default=defaults.norm_threshold,
-                        help='Drop embeddings with a smaller L2 norm (0 keeps all)')
-    parser.add_argument('--tau', type=float, default=defaults.tau,
-                        help='Minimum cosine similarity of the best identity')
-    parser.add_argument('--delta', type=float, default=defaults.delta,
-                        help='Minimum margin between best and second-best identity')
-    parser.add_argument('--rho', type=float, default=defaults.rho,
-                        help='Minimum share of the top-K neighbors held by the best identity')
-    parser.add_argument('--top_k', type=int, default=defaults.top_k,
-                        help='Number of FAISS neighbors K')
-    parser.add_argument('--n_min', type=int, default=defaults.n_min,
-                        help='Accepted recognitions needed to confirm a student (set on the calibration day)')
-    parser.add_argument('--min_gap', type=float, default=defaults.min_gap,
-                        help='Seconds between recognitions that both count (set on the calibration day)')
-    parser.add_argument('--legacy', action='store_true',
-                        help='Pipeline of the first paper version, see RecognitionConfig.legacy')
+    add = lambda *flags, **kw: parser.add_argument(*flags, action=_Explicit, **kw)
+    parser.add_argument('--preset', choices=sorted(PRESETS), default=None,
+                        help='Frozen operating point of the paper; explicit options override it')
+    add('--frame_skip_tracking', type=int, default=defaults.frame_skip_tracking,
+        help='Detect and track on one frame in every N')
+    add('--frame_skip_recognition', type=int, default=defaults.frame_skip_recognition,
+        help='Recognize on one frame in every N')
+    add('--det_conf', type=float, default=defaults.det_conf,
+        help='Detector confidence threshold')
+    add('--no_align', dest='align', nargs=0, const=False, default=defaults.align,
+        help='Resize the detector box instead of 5-point alignment (ablation)')
+    add('--norm_threshold', type=float, default=defaults.norm_threshold,
+        help='Drop embeddings with a smaller L2 norm (0 keeps all)')
+    add('--tau', type=float, default=defaults.tau,
+        help='Minimum cosine similarity of the best identity')
+    add('--delta', type=float, default=defaults.delta,
+        help='Minimum margin between best and second-best identity')
+    add('--rho', type=float, default=defaults.rho,
+        help='Minimum share of the top-K neighbors held by the best identity')
+    add('--top_k', type=int, default=defaults.top_k, help='Number of FAISS neighbors K')
+    add('--n_min', type=int, default=defaults.n_min,
+        help='Accepted recognitions needed to confirm a student (set on the calibration day)')
+    add('--min_gap', type=float, default=defaults.min_gap,
+        help='Seconds between recognitions that both count (set on the calibration day)')
+    add('--rule', choices=['B0', 'B1', 'B2', 'B3', 'B4'], default=defaults.rule,
+        help='Confirmation rule; B3 = d_min seconds on screen, others count recognitions')
+    add('--d_min', type=float, default=defaults.d_min,
+        help='Seconds on screen that confirm a student under --rule B3')
+    add('--keep_unaligned', dest='skip_unaligned', nargs=0, const=False,
+        default=defaults.skip_unaligned,
+        help='Recognize faces without landmarks too (the paper skips them)')
+    add('--legacy', nargs=0, const=True, default=defaults.legacy,
+        help='Pipeline of the first paper version, see RecognitionConfig.legacy')
 
 
 def recognition_config_from_args(args) -> RecognitionConfig:
-    return RecognitionConfig(**{name: getattr(args, name)
-                                for name in RecognitionConfig.__dataclass_fields__})
+    """Defaults, then the preset, then the options the user gave explicitly."""
+    values = {name: getattr(args, name) for name in RecognitionConfig.__dataclass_fields__}
+    preset = getattr(args, 'preset', None)
+    if preset is None:
+        return RecognitionConfig(**values)
+    explicit = getattr(args, 'explicit', set())
+    values.update({k: v for k, v in {**ONLINE_PRESET_DEFAULTS, **PRESETS[preset]}.items()
+                   if k not in explicit})
+    return RecognitionConfig(**values)
 
 
 def parse_args():
