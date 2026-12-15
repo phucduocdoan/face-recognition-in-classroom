@@ -4,6 +4,9 @@ One entry per decision: what, why, source, how to undo. Newest first.
 
 ## 2026-12-16 overnight run 2
 
+- NEEDS THE USER (Opus review, finding 1): vote >= 0.8 of K=200 means a student with fewer than 160 gallery vectors can never be confirmed by B2/B3/B4. Nothing changed; an exploratory lane measures how many X/Y/Z students this may hit and tests alternatives on the 15/07 pilot only.
+- Baseline galleries reuse the kept-face manifest of embedder A (same faces for every model, as in the threshold calibration) instead of re-cleaning per model. Undo: restore per-embedder cleaning in run_confirmatory.py and recalibrate.
+- run_confirmatory.py refuses X/Y/Z without both tags, a clean tree and matching sha1 locks. Undo: remove the guard.
 - RECOMMENDATION CHANGED on the gate (needs approval): drop it, keep B4 n_min=3. Reason: confirmatory galleries already require aligned=1, which implies the part of the gate that was evaluated; the remaining yaw/height filter removes about 9% of faces and was never evaluated. The code default is still gate ON until the user decides.
 - Baseline thresholds (docs/baseline_thresholds.md): calibrated on the pilot calib clips only, with 16 absent + 16 leave-one-out checks; an accepted face on an unlabelled track is not counted as a failure (37% of calib faces are unlabelled; the strict version made even the frozen ArcFace point infeasible); ties → most conservative point. Undo: --variant other16, or downloads/results/baseline_calib/superseded_strict_absent/.
 - FAD for every embedder uses that embedder's B2 tau (same as the decided 0.62 for ArcFace), not the B0 tau. Undo: one parameter in run_confirmatory.

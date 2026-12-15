@@ -28,6 +28,7 @@ Outputs in --out: face_rates.csv, nonenrolled_probes.csv (one row per variant gr
 lo, hi, n_units, n_faces or n_units_hit).
 """
 import argparse
+import json
 from pathlib import Path
 
 import numpy as np
@@ -54,24 +55,52 @@ def unit_of(labels, roster, key):
     return None, '', ''
 
 
-def universe(mapping, labels, roster, read_faces=None):
+class _Clip:
+    """What analysis.replay.sampled_mask reads of a LogData: all logged frame times, the clip times of
+    the (aligned) faces, the recognition interval."""
+
+    def __init__(self, all_times, clip_time, interval):
+        self.frame_times, self.clip_time, self.interval = np.unique(all_times), clip_time, interval
+        self.time = clip_time
+
+
+def read_interval(log_dir, camera):
+    """Recognition interval in seconds (frame_skip_recognition / fps) of a clip, from its json."""
+    meta = json.loads((Path(log_dir) / f'{camera}.json').read_text())
+    return float(meta.get('frame_skip_recognition', 5)) / float(meta.get('video_fps') or 25.0)
+
+
+def sample_col(interval):
+    return f'samp_{float(interval):g}'
+
+
+def universe(mapping, labels, roster, read_faces=None, intervals=(), read_interval=read_interval):
     """One row per aligned face of a labelled test track at session level: session, camera, row,
-    track_id, kind, unit, identity. read_faces(log_dir, camera) -> log DataFrame (default: the csv)."""
+    track_id, kind, unit, identity. read_faces(log_dir, camera) -> log DataFrame (default: the csv).
+    For every FAD sample interval in intervals (seconds, > 0) a bool column samp_<interval>: the face is
+    in a frame that variant samples (analysis.replay.sampled_mask), the denominator of that variant."""
+    from analysis.replay import sampled_mask
     read_faces = read_faces or (lambda d, c: pd.read_csv(Path(d) / f'{c}.csv'))
     parts = []
     for m in session_level(mapping).itertuples():
-        f = read_faces(m.log_dir, m.camera)
-        f = f[f.aligned == 1]
+        full = read_faces(m.log_dir, m.camera)
+        f = full[full.aligned == 1]
         log = Path(str(m.log_dir)).name
         info = {t: unit_of(labels, roster, (log, m.camera, int(t))) for t in f.track_id.unique()}
         kind = f.track_id.map(lambda t: info[t][0])
         keep = kind.notna()
-        parts.append(pd.DataFrame(dict(
+        d = pd.DataFrame(dict(
             session=m.session, camera=m.camera, row=f.index[keep], track_id=f.track_id[keep].to_numpy(),
             kind=kind[keep].to_numpy(), unit=f.track_id[keep].map(lambda t: info[t][1]).to_numpy(),
-            identity=f.track_id[keep].map(lambda t: info[t][2]).to_numpy())))
+            identity=f.track_id[keep].map(lambda t: info[t][2]).to_numpy()))
+        if len(intervals):
+            clip = _Clip(full.time_sec.to_numpy(float), f.time_sec.to_numpy(float), read_interval(m.log_dir, m.camera))
+            for iv in intervals:
+                d[sample_col(iv)] = sampled_mask(clip, float(iv))[keep.to_numpy()]
+        parts.append(d)
     return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(
-        columns=['session', 'camera', 'row', 'track_id', 'kind', 'unit', 'identity'])
+        columns=['session', 'camera', 'row', 'track_id', 'kind', 'unit', 'identity',
+                 *[sample_col(i) for i in intervals]])
 
 
 def boot_ratio(units, nums, den, n_boot, seed=SEED):
@@ -151,29 +180,61 @@ def nonenrolled_probes(uni, acc, traced, n_boot, seed=SEED):
     return rows
 
 
-def run(accepted, replay, labels, roster, mapping, n_boot, read_faces=None):
-    """(face_rates DataFrame, probes DataFrame), one block per variant group."""
+def select(df, cols, key):
+    """Rows of df whose columns cols equal the (normalised) values of key."""
+    m = np.ones(len(df), bool)
+    for c in cols:
+        want = norm(key[c])
+        m &= np.fromiter((norm(v) == want for v in df[c]), bool, len(df))  # not Series.map: it turns None into NaN
+    return df[m]
+
+
+def run(accepted, replay, labels, roster, mapping, n_boot, read_faces=None, read_interval=read_interval):
+    """(face_rates DataFrame, probes DataFrame): one block per variant and class, and one pooled over
+    the classes (class "ALL"). The variants are those of the replay (so a variant that accepted no face
+    stays in the tables as zeros), plus any in the accepted table. A FAD variant with a sample interval
+    uses only the faces of the frames it samples as denominator (and as the units' faces)."""
     acc = blank_unused(session_level(accepted))
     acc['log_dir'] = session_log_dirs(acc, mapping)
-    uni = universe(mapping, labels, roster, read_faces)
     rp = None if replay is None else blank_unused(session_level(replay))
     gcols = variant_columns(acc)
-    vcols = [c for c in gcols if rp is not None and c in rp.columns]
+    kcols = [c for c in gcols if rp is not None and c in rp.columns] if rp is not None else gcols
+    variants = {}
+    for df in (rp, acc):
+        if df is not None:
+            for r in df[kcols].drop_duplicates().to_dict('records'):
+                variants.setdefault(tuple(norm(r[c]) for c in kcols), r)
+    intervals = sorted({norm(r['sample_interval']) for r in variants.values()
+                        if str(r.get('rule')) == 'FAD' and norm(r.get('sample_interval')) not in (None, 0.0)})
+    uni = universe(mapping, labels, roster, read_faces, intervals, read_interval)
     fr, pr = [], []
-    for key, g in acc.groupby(gcols, dropna=False, sort=True):
-        key = key if isinstance(key, tuple) else (key,)
-        rest = dict(zip(gcols, key))
-        tag = {k: ('' if pd.isna(v) else v) for k, v in rest.items()}
-        r = None
-        if rp is not None:
-            m = np.ones(len(rp), bool)
-            for c in vcols:
-                m &= rp[c].map(norm).to_numpy() == norm(rest[c])
-            r = rp[m]
-        # a class only contributes its own sessions and roster: keep faces of the class of this variant
-        u = uni[uni.session.str.startswith(f"{rest['class']}|")] if 'class' in rest else uni
-        fr += [dict(**tag, **x) for x in face_rates(u, g, n_boot)]
-        pr += [dict(**tag, **x) for x in nonenrolled_probes(u, g, traced_faces(g, r), n_boot)]
+
+    def block(rest, cls_filter, class_tag, cols):
+        g = select(acc, cols, rest)
+        r = None if rp is None else select(rp, cols, rest)
+        tag = {c: ('' if pd.isna(rest[c]) else rest[c]) for c in cols}
+        for c in gcols:  # columns the replay lacks: carried from the accepted rows (blank if none)
+            if c not in tag:
+                tag[c] = g[c].iloc[0] if len(g) and not pd.isna(g[c].iloc[0]) else ''
+        if class_tag:
+            tag['class'] = class_tag
+        u = uni if cls_filter is None else uni[uni.session.str.startswith(f'{cls_filter}|')]
+        iv = norm(rest.get('sample_interval'))
+        if str(rest.get('rule')) == 'FAD' and iv not in (None, 0.0):
+            u = u[u[sample_col(iv)]]
+        fr.extend(dict(**tag, **x) for x in face_rates(u, g, n_boot))
+        pr.extend(dict(**tag, **x) for x in nonenrolled_probes(u, g, traced_faces(g, r), n_boot))
+
+    for key in sorted(variants, key=repr):
+        rest = variants[key]
+        block(rest, rest['class'] if 'class' in kcols and not pd.isna(rest['class']) else None, None, kcols)
+    if 'class' in kcols:  # pooled over classes: the same variant with the class column left out
+        pooled = {}
+        for key, rest in variants.items():
+            pooled.setdefault(tuple(k for c, k in zip(kcols, key) if c != 'class'), rest)
+        pcols = [c for c in kcols if c != 'class']
+        for key in sorted(pooled, key=repr):
+            block(pooled[key], None, 'ALL', pcols)
     return pd.DataFrame(fr), pd.DataFrame(pr)
 
 

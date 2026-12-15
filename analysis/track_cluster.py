@@ -105,7 +105,7 @@ def cut_crops(tracks_by_clip, crop_dir, k=4, size=112, margin=0.25):
         if not cap.isOpened():
             continue
         last = max(want)
-        f = -1
+        f = 0  # the logs count frames from 1 (extract.py: frame_count is incremented after each read)
         while f < last:
             if not cap.grab():
                 break

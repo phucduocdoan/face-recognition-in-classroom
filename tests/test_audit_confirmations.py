@@ -116,3 +116,37 @@ def test_fad_traced_to_the_track_that_reached_hits_only():
 def test_rule_params_mirror_replay():
     from analysis.replay import RULE_PARAMS, PARAM_NAMES
     assert A.RULE_PARAMS == RULE_PARAMS and A.PARAMS == PARAM_NAMES
+
+
+def test_summary_by_level_and_unresolved_present_absent(tmp_path):
+    rows = [(1, 1, 1.0, 'P01'), (3, 1, 1.0, 'P02'), (5, 4, 1.0, 'P04'), (6, 4, 1.0, 'P05')]
+    a = pd.concat([acc(rows).assign(session=s) for s in ('X|d1', 'X|d1|SER1')], ignore_index=True)
+    truth = pd.DataFrame([dict(session=s, identity=i, present=p) for s in ('X|d1', 'X|d1|SER1')
+                          for i, p in (('P01', 1), ('P02', 1), ('P04', 1), ('P05', 0))])
+    full = A.audit(a, LAB)
+    assert set(full.level) == {'session', 'camera'} and (full.level == 'camera').sum() == 4
+    s = A.summarize(full).set_index('level')  # session and camera rows are not added together
+    assert s.confirmations.to_dict() == {'camera': 4, 'session': 4} and len(s) == 2
+    s = A.summarize(full, truth).set_index('level')
+    assert (s.unresolved_present == 1).all() and (s.unresolved_absent == 1).all() and (s.unresolved == 2).all()
+    assert (s.wrong_present == 1).all() and (s.wrong_absent == 0).all()
+    with pytest.raises(ValueError, match='no truth row'):
+        A.summarize(full, truth[truth.identity != 'P04'])
+    a.to_csv(tmp_path / 'acc.csv', index=False)
+    truth.to_csv(tmp_path / 'truth.csv', index=False)
+    pd.DataFrame([dict(log_dir=l, camera=c, track_id=t, cluster='c0', identity=i, status=s_)
+                  for (l, c, t), (s_, i) in LAB.items()]).to_csv(tmp_path / 'labels.csv', index=False)
+    A.main(['--accepted', str(tmp_path / 'acc.csv'), '--labels', str(tmp_path / 'labels.csv'),
+            '--truth', str(tmp_path / 'truth.csv'), '--out', str(tmp_path / 'o')])
+    out = pd.read_csv(tmp_path / 'o' / 'audit_summary.csv')
+    assert list(out.level) == ['camera', 'session'] and out.unresolved_absent.tolist() == [1, 1]
+    assert 'level' not in pd.read_csv(tmp_path / 'o' / 'audit.csv')  # the stats input keeps its variant columns
+
+
+def test_no_confirmations_writes_empty_files(tmp_path):
+    pd.DataFrame(columns=['session', 'camera', 'row', 'track_id', 'time', 'label', 'rule', 'tau']).to_csv(
+        tmp_path / 'acc.csv', index=False)
+    pd.DataFrame(columns=['log_dir', 'camera', 'track_id', 'cluster', 'identity', 'status']).to_csv(
+        tmp_path / 'labels.csv', index=False)
+    A.main(['--accepted', str(tmp_path / 'acc.csv'), '--labels', str(tmp_path / 'labels.csv'), '--out', str(tmp_path / 'o')])
+    assert len(pd.read_csv(tmp_path / 'o' / 'audit.csv')) == 0

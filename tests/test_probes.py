@@ -72,7 +72,8 @@ def test_run_groups_variants():
                             rho=0.8, top_k=200, n_min=[np.nan, 3], min_gap=[np.nan, 0.0],
                             ttc_by_id=['X01@0.50', 'X01@3.00'], **{'class': 'X'}))
     fr, pr = P.run(both, rep, LABELS, ROSTER, MAPPING, 50, read_faces)
-    assert set(fr.rule) == {'B2', 'B4'} and len(fr) == 8 and len(pr) == 4
+    assert set(fr.rule) == {'B2', 'B4'} and len(fr) == 16 and len(pr) == 8  # per class X and pooled ALL
+    assert len(fr[fr['class'] == 'X']) == 8 and len(pr[pr['class'] == 'X']) == 4
     assert (pr[pr.metric == 'share_confirmed'].estimate == 0.5).all()
 
 
@@ -81,3 +82,53 @@ def test_boot_ratio_constant_units():
     e, lo, hi = P.boot_ratio(u, ['k'], 'n', 100)['k']
     assert e == lo == hi == 0.5
     assert np.isnan(P.boot_ratio(u.iloc[:0], ['k'], 'n', 10)['k'][0])
+
+
+# FAD sampled frames: log with a frame every 0.2 s, aligned faces only at some of them
+TLOG = pd.DataFrame(dict(track_id=[1] * 12, aligned=[1] * 12, time_sec=[0.2 * i for i in range(12)]))
+TLABELS = {('t1', 'c1', 1): ('', 'X01')}
+
+
+def _fad_acc(rows, interval):
+    base = dict(camera='c1', rule='FAD', tau=0.62, top_k=200, hits=3, sample_interval=interval, track_id=1)
+    d = pd.DataFrame([dict(session='X|t1', row=r, time=0.2 * r, label='X01', **base) for r in rows])
+    return d
+
+
+def test_fad_denominator_is_the_sampled_frames_only():
+    # interval 1 s: instants 0, 1, 2 -> frames at 0, 1.0, 2.0 (rows 0, 5, 10) with a 0.2 s recognition interval
+    u = P.universe(MAPPING, TLABELS, ROSTER, lambda d, c: TLOG, intervals=[1.0, 0.0][:1],
+                   read_interval=lambda d, c: 0.2)
+    col = P.sample_col(1.0)
+    assert list(u[u[col]].row) == [0, 5, 10] and len(u) == 12
+    rep = pd.DataFrame(dict(session=['X|t1'], camera='ALL', rule='FAD', tau=0.62, top_k=200, hits=3,
+                            sample_interval=1.0, ttc_by_id=[''], **{'class': 'X'}))
+    acc1 = _fad_acc([0, 5, 10], 1.0).assign(**{'class': 'X'})
+    fr, _ = P.run(acc1, rep, TLABELS, ROSTER, MAPPING, 20, lambda d, c: TLOG, read_interval=lambda d, c: 0.2)
+    r = fr[(fr['class'] == 'X')].set_index('metric')
+    assert r.loc['TPIR', 'n_faces'] == 3 and r.loc['TPIR', 'estimate'] == 1.0  # not 3 / 12
+    # sample interval 0 keeps every face
+    acc0 = _fad_acc([0, 5, 10], 0.0).assign(**{'class': 'X'})
+    fr0, _ = P.run(acc0, rep.assign(sample_interval=0.0), TLABELS, ROSTER, MAPPING, 20, lambda d, c: TLOG)
+    r0 = fr0[fr0['class'] == 'X'].set_index('metric')
+    assert r0.loc['TPIR', 'n_faces'] == 12 and np.isclose(r0.loc['TPIR', 'estimate'], 3 / 12)
+
+
+def test_variants_without_accepted_faces_stay_and_classes_are_pooled():
+    labels = {**LABELS, ('u1', 'c1', 1): ('', 'Y01')}
+    mapping = pd.concat([MAPPING, MAPPING.assign(log_dir='d/u1', session=['Y|u1', 'Y|u1|S1'])], ignore_index=True)
+    roster = ROSTER | {'Y01'}
+    b2x = acc('B2').assign(**{'class': 'X'})
+    rep = pd.DataFrame([dict(session=s, camera='ALL', rule='B2', tau=t, delta=0.2, rho=0.8, top_k=200,
+                             ttc_by_id='', **{'class': c})
+                        for c, s in (('X', 'X|t1'), ('Y', 'Y|u1')) for t in (0.62, 0.99)])
+    accepted = b2x.assign(tau=0.62)  # tau 0.99 and class Y accept nothing at all
+    fr, pr = P.run(accepted, rep, labels, roster, mapping, 30, read_faces)
+    z = fr[(fr.tau == 0.99) & (fr['class'] == 'X')].set_index('metric')
+    assert len(z) == 4 and z.loc['TPIR', 'estimate'] == 0 and z.loc['FRIR', 'estimate'] == 1 and z.loc['FPIR', 'estimate'] == 0
+    assert set(fr['class']) == {'X', 'Y', 'ALL'} and set(pr['class']) == {'X', 'Y', 'ALL'}
+    y = fr[(fr['class'] == 'Y') & (fr.tau == 0.62)].set_index('metric')
+    assert y.loc['TPIR', 'estimate'] == 0 and y.loc['TPIR', 'n_faces'] == 4  # Y01 has 4 aligned faces, none accepted
+    p = fr[(fr['class'] == 'ALL') & (fr.tau == 0.62)].set_index('metric')
+    assert p.loc['TPIR', 'n_faces'] == 6 + 4 and np.isclose(p.loc['TPIR', 'estimate'], 3 / 10)
+    assert len(fr[fr['class'] == 'ALL']) == 8 and len(pr[pr['class'] == 'ALL']) == 4  # two variants x metrics

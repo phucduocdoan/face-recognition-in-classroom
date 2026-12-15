@@ -1,5 +1,7 @@
 """Gallery from labelled tracks, replay inputs and the end-to-end run on synthetic logs and labels."""
 import json
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -218,7 +220,7 @@ def test_end_to_end_with_pose_gate(world, tmp_path):
 
 
 def _args(**kw):
-    base = dict(emb_root='/e', out_root='/tmp/x_baseline', out_root_given=True, tau=None, delta=None,
+    base = dict(emb_root='/x/E', out_root='/tmp/x_baseline', out_root_given=True, tau=None, delta=None,
                 rho=None, top_k=None, tau_b0=None, thresholds_file=None)
     return RC.argparse.Namespace(**{**base, **kw})
 
@@ -236,13 +238,13 @@ def test_emb_root_needs_explicit_thresholds_and_own_out_root(tmp_path):
     assert RC.baseline_thresholds(_args(tau=0.3, delta=0.05, rho=0.6, tau_b0=0.5)) == dict(
         tau=0.3, delta=0.05, rho=0.6, tau_b0=0.5, top_k=200.0)
     f = tmp_path / 'thr.md'
-    f.write_text('# Q\n- tau: 0.31\n- delta = 0.04\nrho: 0.5\ntau_b0: 0.45\n')
+    f.write_text('# Q\nembedder: E\n- tau: 0.31\n- delta = 0.04\nrho: 0.5\ntau_b0: 0.45\n')
     assert RC.baseline_thresholds(_args(thresholds_file=str(f)))['delta'] == 0.04
     assert RC.baseline_thresholds(_args(thresholds_file=str(f)))['tau_b0'] == 0.45
-    f.write_text('tau: 0.31\n')
+    f.write_text('embedder: e\ntau: 0.31\n')
     with pytest.raises(SystemExit, match='no value'):
         RC.baseline_thresholds(_args(thresholds_file=str(f)))
-    f.write_text('tau: 0.31\ndelta: 0.04\nrho: 0.5\n')  # B0 tau missing
+    f.write_text('embedder: e\ntau: 0.31\ndelta: 0.04\nrho: 0.5\n')  # B0 tau missing
     with pytest.raises(SystemExit, match='tau_b0'):
         RC.baseline_thresholds(_args(thresholds_file=str(f)))
     # the CLI refuses before anything runs
@@ -269,3 +271,250 @@ def test_baseline_b0_and_b2_get_different_taus():
     assert val(r.override, '--tau') == '0.8' and val(r.override_b0, '--tau') == '0.9'
     assert '--tau_b0' not in r.override and '--delta' not in r.override_b0 and '--rho' not in r.override_b0
     assert val(r.override, '--delta') == '0.38'
+
+
+def test_thresholds_file_must_name_its_embedder(tmp_path):
+    f = tmp_path / 'thr.md'
+    f.write_text('tau: 0.31\ndelta: 0.04\nrho: 0.5\ntau_b0: 0.45\n')
+    with pytest.raises(SystemExit, match='embedder'):  # no embedder line
+        RC.baseline_thresholds(_args(thresholds_file=str(f)))
+    f.write_text('embedder: QCFace_ir100\ntau: 0.31\ndelta: 0.04\nrho: 0.5\ntau_b0: 0.45\n')
+    with pytest.raises(SystemExit, match='QCFace_ir100'):  # the file is for another model than --emb_root
+        RC.baseline_thresholds(_args(thresholds_file=str(f), emb_root='/x/E_adaface_ir101'))
+    assert RC.baseline_thresholds(_args(thresholds_file=str(f), emb_root='/x/QCFace_ir100'))['tau'] == 0.31
+
+
+def test_threshold_options_need_emb_root():
+    for kw in (dict(tau=0.5), dict(delta=0.1), dict(rho=0.5), dict(tau_b0=0.5), dict(top_k=100.0),
+               dict(thresholds_file='t.md')):
+        with pytest.raises(SystemExit, match='only apply to a baseline'):
+            RC.baseline_thresholds(_args(emb_root=None, **kw))
+
+
+def test_out_root_rules(tmp_path):
+    full = RC.ROOT / RC.DEFAULT_OUT
+    with pytest.raises(SystemExit, match='own --out_root'):  # explicit, but the default folder
+        RC.main(['--no_pose_gate', '--out_root', str(full)])
+    with pytest.raises(SystemExit, match='own --out_root'):  # a different spelling of the same folder
+        RC.main(['--no_pose_gate', '--out_root', str(full / '..' / RC.DEFAULT_OUT.split('/')[-1])])
+    (tmp_path / 'o').mkdir()
+    (tmp_path / 'o' / 'old.csv').write_text('x')
+    cfg = tmp_path / 'c.json'
+    cfg.write_text(json.dumps({'X': ['e1', 't1']}))
+    with pytest.raises(SystemExit, match='not empty'):
+        RC.main(['--classes', 'X', '--classes_json', str(cfg), '--out_root', str(tmp_path / 'o')])
+    assert [p.name for p in (tmp_path / 'o').iterdir()] == ['old.csv']
+
+
+def _repo(tmp_path):
+    repo = tmp_path / 'repo'
+    (repo / 'docs').mkdir(parents=True)
+    (repo / 'downloads/labels/X').mkdir(parents=True)
+
+    def g(*a):
+        return subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@t', *a], cwd=repo, check=True,
+                              capture_output=True, text=True).stdout
+    g('init', '-q')
+    (repo / 'README').write_text('a')
+    g('add', 'README')
+    g('commit', '-qm', 'one')
+    return repo, g
+
+
+def _lock(repo, g, text='x\n'):
+    import hashlib
+    lab = repo / 'downloads/labels/X/labels.csv'
+    lab.write_text(text)
+    (repo / 'docs/confirmatory_locks.sha1').write_text(
+        f"{hashlib.sha1(lab.read_bytes()).hexdigest()}  downloads/labels/X/labels.csv\n")
+    g('add', 'docs/confirmatory_locks.sha1')
+    g('commit', '-qm', 'lock')
+
+
+def test_lock_guard(tmp_path):
+    repo, g = _repo(tmp_path)
+    labels = repo / 'downloads/labels'
+    with pytest.raises(SystemExit, match='tag confirmatory-protocol-v1 does not exist'):
+        RC.check_locks(['X'], labels, root=repo)
+    g('tag', 'confirmatory-protocol-v1')
+    with pytest.raises(SystemExit, match='confirmatory-labels-locked does not exist'):
+        RC.check_locks(['X'], labels, root=repo)
+    g('tag', 'confirmatory-labels-locked')
+    with pytest.raises(SystemExit, match='confirmatory_locks.sha1 does not exist'):
+        RC.check_locks(['X'], labels, root=repo)
+    _lock(repo, g)
+    assert len(RC.check_locks(['X'], labels, root=repo)) == 40
+    assert RC.tag_ancestry(root=repo)[0] == {t: True for t in RC.GUARD_TAGS}
+    with pytest.raises(SystemExit, match='does not list the labels of class Y'):
+        RC.check_locks(['X', 'Y'], labels, root=repo)
+    (repo / 'downloads/labels/X/labels.csv').write_text('changed\n')  # a label edited after the lock
+    with pytest.raises(SystemExit, match='differ from'):
+        RC.check_locks(['X'], labels, root=repo)
+    (repo / 'downloads/labels/X/labels.csv').write_text('x\n')
+    RC.check_locks(['X'], labels, root=repo)
+    (repo / 'README').write_text('dirty')  # tracked file modified
+    with pytest.raises(SystemExit, match='uncommitted'):
+        RC.check_locks(['X'], labels, root=repo)
+    (repo / 'untracked').write_text('ok')  # untracked files do not count
+    g('add', 'README')
+    g('commit', '-qm', 'two')
+    RC.check_locks(['X'], labels, root=repo)
+
+
+def test_guard_tag_must_be_an_ancestor(tmp_path):
+    repo, g = _repo(tmp_path)
+    g('tag', 'confirmatory-protocol-v1')
+    g('checkout', '-qb', 'side')
+    (repo / 'side').write_text('s')
+    g('add', 'side')
+    g('commit', '-qm', 'side')
+    g('tag', 'confirmatory-labels-locked')  # on a commit that HEAD does not contain
+    g('checkout', '-q', '-')
+    _lock(repo, g)
+    with pytest.raises(SystemExit, match='confirmatory-labels-locked is not an ancestor'):
+        RC.check_locks(['X'], repo / 'downloads/labels', root=repo)
+    assert RC.tag_ancestry(root=repo)[0] == {'confirmatory-protocol-v1': True, 'confirmatory-labels-locked': False}
+
+
+def test_real_xyz_sessions_are_guarded_but_test_worlds_are_not(monkeypatch, tmp_path):
+    assert RC.protected_classes(['X', 'Y', 'Z'], RC.CLASSES) == ['X', 'Y', 'Z']
+    assert RC.protected_classes(['X', 'class_1'], {'X': ['e1', 't1'], 'class_1': ['2025-07-15_evening']}) == []
+    monkeypatch.setattr(RC, 'git_rc', lambda *a, **k: 1)  # whatever the repo state, the tags are not found
+    with pytest.raises(SystemExit, match='REFUSED'):
+        RC.main(['--classes', 'X', '--out_root', str(tmp_path / 'o')])
+    assert not (tmp_path / 'o').exists()  # refused before anything is created
+
+
+def test_camera_overrides_replace_the_index_serial(world, tmp_path):
+    ov = tmp_path / 'ov.csv'
+    ov.write_text('log_dir,camera,camera_serial,basis\ndownloads/logs/e1,UNIDENTIFIED__c,SER2,looked at frames\n')
+    assert BTG.clip_table(world / 'index.csv', None)['e1', 'UNIDENTIFIED__c']['serial'] == 'UNIDENTIFIED'
+    assert BTG.clip_table(world / 'index.csv', ov)['e1', 'UNIDENTIFIED__c']['serial'] == 'SER2'
+    assert BTG.clip_table(world / 'index.csv', ov)['e1', 'CAM_01__a']['serial'] == 'SER1'  # others untouched
+    assert (world / 'index.csv').read_text().count('UNIDENTIFIED') >= 1  # index.csv is not rewritten
+    f = source(world, tmp_path / 'src', '--camera_overrides', str(ov))
+    assert set(f.serial) == {'SER1', 'SER2'}  # the clip is now on SER2
+    g = source(world, tmp_path / 'lco', '--camera_overrides', str(ov), '--exclude_serial', 'SER2')
+    assert 'UNIDENTIFIED__c' not in set(g.camera) and set(g.serial) == {'SER1'}
+    labels, clips = BTG.read_labels(world / 'labels/X/labels.csv'), BTG.clip_table(world / 'index.csv', ov)
+    res = MCI.build_inputs('X', labels, clips, world / 'logs', 'e1', ['t1'], ['X01', 'X02'])
+    assert res['cameras'].set_index('serial').seen['SER1'] == 1
+    t1 = BTG.clip_table(world / 'index.csv', ov)
+    assert BTG.read_overrides(None) == {} and BTG.read_overrides(tmp_path / 'none.csv') == {} and len(t1) == len(clips)
+
+
+def test_shipped_overrides_cover_the_x_enroll_clips():
+    ov = BTG.read_overrides()
+    unid = {c for (s, c), r in BTG.clip_table(ROOT / 'downloads/logs/index.csv', None).items()
+            if s == '2025-07-10_morning' and r['serial'] == 'UNIDENTIFIED'} if (ROOT / 'downloads/logs/index.csv').exists() else set(ov.__iter__().__next__()[1:])
+    assert {c for (s, c) in ov if s == '2025-07-10_morning'} == (unid or {c for _, c in ov})
+    assert len(ov) == 7 and set(ov.values()) == {'F90136076', 'FY3407255', 'FK4135332', 'F90136073', 'F90136126', 'F90136119'}
+
+
+def _emb_root(logs, dst):
+    """Copy of the logs with every embedding rotated: other vectors, same cosines."""
+    shutil.copytree(logs, dst)
+    q = None
+    for p in sorted(dst.rglob('*.npy')):
+        e = np.load(p)
+        if q is None:
+            q, _ = np.linalg.qr(np.random.default_rng(3).normal(size=(e.shape[1], e.shape[1])))
+        np.save(p, (e @ q).astype(e.dtype))
+    return dst
+
+
+def test_missing_embedder_clip_stops_the_run(world, tmp_path):
+    emb = _emb_root(world / 'logs', tmp_path / 'emb')
+    labels, clips = BTG.read_labels(world / 'labels/X/labels.csv'), BTG.clip_table(world / 'index.csv')
+    MCI.build_inputs('X', labels, clips, emb, 'e1', ['t1', 't2'], ['X01'], ref_logs=world / 'logs')  # complete
+    (emb / 't1' / 'CAM_01__g.npy').unlink()
+    # without ref_logs the clip is silently skipped (the old behaviour) ...
+    assert 'CAM_01__g' not in set(MCI.build_inputs('X', labels, clips, emb, 'e1', ['t1'], ['X01'])['mapping'].camera)
+    # ... with it the run stops
+    with pytest.raises(SystemExit, match='CAM_01__g'):
+        MCI.build_inputs('X', labels, clips, emb, 'e1', ['t1'], ['X01'], ref_logs=world / 'logs')
+    (emb / 'e1' / 'CAM_02__b.json').unlink()  # also in the enroll session
+    with pytest.raises(SystemExit, match='CAM_02__b'):
+        MCI.build_inputs('X', labels, clips, emb, 'e1', ['t2'], ['X01'], ref_logs=world / 'logs')
+    (emb / 'e1' / 'CAM_02__b.npy').unlink()
+    with pytest.raises(SystemExit, match='re-embed'):  # a gallery source with a missing embedding file
+        source(world, tmp_path / 'src', '--emb_root', str(emb))
+
+
+def test_same_faces_manifest_reuse(world, tmp_path):
+    from scripts.clean_gallery import main as clean
+    emb = _emb_root(world / 'logs', tmp_path / 'emb')
+    src, full = tmp_path / 'srcA', tmp_path / 'fullA'
+    f = source(world, src)
+    clean(['--gallery_dir', str(src), '--embeddings', str(src / 'embeddings.npy'), '--list', str(src / 'list.txt'),
+           '--out_dir', str(full), '--dup_thr', '0.6'])
+    srcB = tmp_path / 'srcB'
+    fb = source(world, srcB, '--emb_root', str(emb))
+    assert list(fb.path) == list(f.path)  # same faces, other embeddings
+    outB = tmp_path / 'fullB'
+    BTG.main(['--class', 'X', '--from_manifest', str(full / 'manifest_v1.csv'), '--src_dir', str(srcB),
+              '--same_faces', '--out_dir', str(outB)])
+    from analysis.replay import Gallery
+    man = pd.read_csv(full / 'manifest_v1.csv')
+    kept = man[man.kept]
+    gal = Gallery.from_files(outB / 'index.faiss', outB / 'labels.pkl')
+    row = {p: i for i, p in enumerate(fb.path)}[kept.path.iloc[5]]
+    e = np.load(srcB / 'embeddings.npy')[row]
+    assert gal.index.ntotal == len(kept) and np.allclose(gal.index.reconstruct(5), e / np.linalg.norm(e), atol=1e-5)
+    assert not np.allclose(e, np.load(src / 'embeddings.npy')[row])  # really the other embedder's vector
+    # without --same_faces the sha1 check refuses the other embedder's source; other faces are refused too
+    with pytest.raises(SystemExit):
+        BTG.main(['--class', 'X', '--from_manifest', str(full / 'manifest_v1.csv'), '--src_dir', str(srcB),
+                  '--out_dir', str(tmp_path / 'o1')])
+    (srcB / 'list.txt').write_text('\n'.join(list(fb.path[1:]) + ['X01/other__1__000001']) + '\n')
+    with pytest.raises(SystemExit, match='same faces'):
+        BTG.main(['--class', 'X', '--from_manifest', str(full / 'manifest_v1.csv'), '--src_dir', str(srcB),
+                  '--same_faces', '--out_dir', str(tmp_path / 'o2')])
+
+
+def test_floor_table_lists_students_below_rho_k(tmp_path):
+    r = RC.Runner(RC.argparse.Namespace(out_root=str(tmp_path), logs='l', emb_root=None, pose_gate=False))
+    d = tmp_path / 'g'
+    d.mkdir()
+    pd.DataFrame(dict(identity=['X01', 'X02', 'X03'], vectors=[500, 159, 160])).to_csv(d / 'gallery_vectors.csv', index=False)
+    r.note_floor('X', 'gallery_full', d)
+    assert [(x['identity'], x['vectors'], x['floor']) for x in r.floor] == [('X02', 159, 160.0)]
+    r.thr = dict(tau=0.5, delta=0.1, rho=0.6, top_k=200.0, tau_b0=0.7)  # baseline point: rho 0.6
+    r2 = RC.Runner(RC.argparse.Namespace(out_root=str(tmp_path), logs='l', emb_root='/e', thr=r.thr))
+    r2.note_floor('X', 'gallery_lco_S', d)
+    assert r2.floor == [] and r2.floor_rho == 0.6
+
+
+def test_end_to_end_baseline_reuses_the_manifest(world, tmp_path):
+    cfg = tmp_path / 'classes.json'
+    cfg.write_text(json.dumps({'X': ['e1', 't1', 't2']}))
+    outA, outB = tmp_path / 'A', tmp_path / 'B'
+    emb = _emb_root(world / 'logs', tmp_path / 'emb')
+    common = ['--classes', 'X', '--classes_json', str(cfg), '--labels_root', str(world / 'labels'),
+              '--index', str(world / 'index.csv'), '--n_boot', '30', '--dev_session_clusters', '--no_pose_gate',
+              '--set', 'primary']
+    RC.main([*common, '--logs', str(world / 'logs'), '--out_root', str(outA)])
+    RC.main([*common, '--logs', str(world / 'logs'), '--out_root', str(outB), '--emb_root', str(emb),
+             '--ref_root', str(outA), '--tau', '0.62', '--delta', '0.2', '--rho', '0.8', '--tau_b0', '0.74'])
+    for name in ('gallery_full', 'gallery_lco_SER1'):
+        assert not (outB / 'X' / name / 'step_counts_v1.csv').exists()  # not re-cleaned: A's manifest reused
+        assert (pd.read_csv(outA / 'X' / name / 'gallery_vectors.csv')
+                .equals(pd.read_csv(outB / 'X' / name / 'gallery_vectors.csv')))
+    ra, rb = (pd.read_csv(o / 'replay_all.csv') for o in (outA, outB))
+    pick = lambda d: d[(d.camera == 'ALL') & (d.preset == 'paper_b2')].sort_values('session').confirmed_ids.fillna('').tolist()
+    assert pick(ra) == pick(rb) and any(pick(ra))  # rotated embeddings, same cosines: same B2 confirmations
+    info = json.loads((outB / 'run_info.json').read_text())
+    assert info['emb_root'] == str(emb) and info['ref_root'] == str(outA) and info['guarded_classes'] == []
+    assert set(info['guard_tags_are_ancestors']) == set(RC.GUARD_TAGS)
+    assert (outB / 'floor_table.csv').exists() and info['paired_embedder_comparison'] is True
+    m = pd.read_csv(outB / 'stats_embedders/metrics.csv')  # A and the rotated embedder side by side
+    assert {'B4n3_A', 'B2_A', 'B4n3_emb', 'B2_emb'} <= set(m.rule)
+    d = pd.read_csv(outB / 'stats_embedders/diffs.csv')
+    assert len(d) and set(d.columns) >= {'metric'}
+    with pytest.raises(SystemExit, match='ref_root'):  # a baseline needs embedder A's manifests
+        RC.main([*common, '--logs', str(world / 'logs'), '--out_root', str(tmp_path / 'C'), '--emb_root', str(emb),
+                 '--tau', '0.62', '--delta', '0.2', '--rho', '0.8', '--tau_b0', '0.74'])
+    (emb / 't2' / 'CAM_02__h.npy').unlink()  # an embedder root with a missing clip: stop
+    with pytest.raises(SystemExit, match='command failed'):  # make_confirmatory_inputs says which clip
+        RC.main([*common, '--logs', str(world / 'logs'), '--out_root', str(tmp_path / 'D'), '--emb_root', str(emb),
+                 '--ref_root', str(outA), '--tau', '0.62', '--delta', '0.2', '--rho', '0.8', '--tau_b0', '0.74'])

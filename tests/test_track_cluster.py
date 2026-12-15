@@ -109,6 +109,31 @@ def test_crops_cut_from_video(tmp_path):
     assert TC.cut_crops({(str(log), "c"): ts}, tmp_path / "crops", k=3) == 0  # re-run keeps crops
 
 
+def test_crop_frame_numbers_are_one_based(tmp_path):
+    """The log's frame n is the n-th frame read (extract.py counts from 1): the crop must come from it."""
+    cv2 = pytest.importorskip("cv2")
+    vid = tmp_path / "v.avi"
+    w = cv2.VideoWriter(str(vid), cv2.VideoWriter_fourcc(*"MJPG"), 25, (200, 200))
+    for i in range(1, 31):  # the n-th frame has grey level 8 * n
+        w.write(np.full((200, 200, 3), i * 8, np.uint8))
+    w.release()
+    log = tmp_path / "logs" / "s1"
+    write_fake_log(log, "c", random_identities(1), n_tracks=1, faces_per_track=3, frame_skip=5)
+    import json
+    meta = json.loads((log / "c.json").read_text())
+    meta["video"] = str(vid)
+    (log / "c.json").write_text(json.dumps(meta))
+    df = pd.read_csv(log / "c.csv")
+    df["x1"], df["y1"], df["x2"], df["y2"] = 20.0, 20.0, 100.0, 100.0
+    df["frame"] = [5, 10, 15]
+    df.to_csv(log / "c.csv", index=False)
+    ts = TC.good_tracks(log, "c", min_width=0, min_norm=0, min_faces=1)
+    assert TC.cut_crops({(str(log), "c"): ts}, tmp_path / "crops", k=3) == 3
+    for p in (tmp_path / "crops").glob("*.jpg"):
+        grey = float(cv2.imread(str(p)).mean())
+        assert min(abs(grey - 8 * n) for n in (5, 10, 15)) < 3, (p.name, grey)  # frame n, not n + 1
+
+
 def seed_labels(tmp_path):
     d = tmp_path / "lab" / "X"
     (d / "crops").mkdir(parents=True)

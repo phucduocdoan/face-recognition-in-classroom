@@ -32,7 +32,13 @@ Outputs (--out DIR)
   audit.csv         rows of verdict wrong and unresolved only (strict reading, unresolved = wrong):
                     session, identity and the variant columns above; the input of analysis.stats
                     --audit, which matches on every one of these columns that the replay has.
-  audit_summary.csv counts per group (rule, ...): confirmations, correct, wrong, unresolved.
+  audit_summary.csv counts per group (variant columns and level): confirmations, correct, wrong, unresolved.
+                    level is session (strings "<class>|<session>") or camera ("<class>|<session>|<serial>"): the
+                    same confirmation is counted at both levels, so levels are never added together.
+                    With --truth (truth.csv: session, identity, present) the unresolved and wrong counts are
+                    split by whether the confirmed student was present or absent in that session string
+                    (columns unresolved_present, unresolved_absent, wrong_present, wrong_absent; protocol
+                    sections 5 and 12.1); a confirmation with no truth row stops the run.
 """
 import argparse
 from pathlib import Path
@@ -140,6 +146,11 @@ def fad_hits(f, hits, t, session, ident):
                      f'replay confirmation time {t:.2f} s')
 
 
+def level_of(session):
+    """session (one '|' or none) or camera (two '|')."""
+    return 'camera' if str(session).count('|') >= 2 else 'session'
+
+
 def audit(accepted, labels, mapping=None, replay=None):
     """Returns the per-confirmation DataFrame (see module doc)."""
     acc = blank_unused(accepted)
@@ -187,21 +198,40 @@ def audit(accepted, labels, mapping=None, replay=None):
             n = used.cls.value_counts()
             nc, nw, nu = (int(n.get(k, 0)) for k in ('correct', 'wrong', 'unresolved'))
             first = f.iloc[0]
-            rows.append({'session': session, 'identity': ident, **rest,
+            rows.append({'session': session, 'level': level_of(session), 'identity': ident, **rest,
                          'verdict': verdict(nc, nw, nu), 'n_faces': len(used), 'n_correct': nc,
                          'n_wrong': nw, 'n_unresolved': nu, 'first_camera': first.camera,
                          'first_track': int(first.track_id), 'first_time': float(first.time)})
     return pd.DataFrame(rows)
 
 
-def summarize(full):
-    keys = variant_columns(full)
+def with_presence(full, truth):
+    """full with a present column (1/0) from truth (session, identity, present); a missing row is an error."""
+    t = truth.assign(session=truth.session.astype(str), identity=truth.identity.astype(str))
+    t = t.drop_duplicates(['session', 'identity']).set_index(['session', 'identity']).present
+    keys = list(zip(full.session.astype(str), full.identity.astype(str)))
+    miss = [k for k in keys if k not in t.index]
+    if miss:
+        raise ValueError(f'{len(miss)} confirmations have no truth row, e.g. {miss[0]}')
+    return full.assign(present=[int(t[k]) for k in keys])
+
+
+def summarize(full, truth=None):
+    """Counts per variant and level (session and camera rows are never mixed)."""
+    keys = [*variant_columns(full), 'level']
+    extra = ('unresolved_present', 'unresolved_absent', 'wrong_present', 'wrong_absent') if truth is not None else ()
     if full.empty:
-        return pd.DataFrame(columns=[*keys, 'confirmations', *VERDICTS[::-1]])
+        return pd.DataFrame(columns=[*keys, 'confirmations', *VERDICTS[::-1], *extra])
+    if truth is not None:
+        full = with_presence(full, truth)
     g = full.groupby(keys, dropna=False)
     s = g.size().rename('confirmations').to_frame()
     for v in ('correct', 'wrong', 'unresolved'):
         s[v] = g['verdict'].apply(lambda x, v=v: int((x == v).sum()))
+    if truth is not None:
+        for v in ('unresolved', 'wrong'):
+            for name, flag in (('present', 1), ('absent', 0)):
+                s[f'{v}_{name}'] = g.apply(lambda x, v=v, flag=flag: int(((x.verdict == v) & (x.present == flag)).sum()))
     return s.reset_index()
 
 
@@ -211,6 +241,7 @@ def main(argv=None):
     ap.add_argument('--labels', nargs='+', required=True)
     ap.add_argument('--mapping')
     ap.add_argument('--replay')
+    ap.add_argument('--truth', help='truth.csv (session, identity, present): splits unresolved/wrong by present/absent')
     ap.add_argument('--out', required=True, help='output directory')
     a = ap.parse_args(argv)
     rd = lambda p: pd.read_csv(p) if p else None  # noqa: E731
@@ -218,10 +249,10 @@ def main(argv=None):
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     full.to_csv(out / 'audit_full.csv', index=False)
-    bad = full[full.verdict != 'correct'] if len(full) else full
-    cols = ['session', 'identity', *variant_columns(full)]
+    bad = full[full.verdict != 'correct'] if len(full) else pd.DataFrame(columns=['session', 'identity'])
+    cols = ['session', 'identity', *variant_columns(bad)]
     bad[cols].to_csv(out / 'audit.csv', index=False)
-    summ = summarize(full)
+    summ = summarize(full, rd(a.truth))
     summ.to_csv(out / 'audit_summary.csv', index=False)
     pd.set_option('display.width', 250)
     print(summ.to_string(index=False))

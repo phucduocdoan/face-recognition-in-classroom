@@ -28,7 +28,7 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from scripts.build_track_gallery import UNIDENTIFIED, clip_table, read_labels  # noqa: E402
+from scripts.build_track_gallery import CAMERA_OVERRIDES, UNIDENTIFIED, clip_table, read_labels  # noqa: E402
 
 
 def n_rows(path):
@@ -54,8 +54,23 @@ def session_clips(clips, logs, session):
     return ok, skipped
 
 
-def build_inputs(cls, labels, clips, logs, enroll_session, test_sessions, roster, only_serial=None):
+def check_complete(clips, logs, ref_logs, session):
+    """Stops when a clip usable in ref_logs (the extraction logs) is not usable in logs (an embedder
+    root): a baseline must see the same clips as embedder A, never silently fewer."""
+    if not ref_logs:
+        return
+    have = {c['camera'] for c in session_clips(clips, logs, session)[0]}
+    lost = sorted(c['camera'] for c in session_clips(clips, ref_logs, session)[0] if c['camera'] not in have)
+    if lost:
+        raise SystemExit(f'{session}: {len(lost)} clips usable in {ref_logs} are missing in {logs}: '
+                         f'{lost[:5]}{" ..." if len(lost) > 5 else ""} (re-embed them first)')
+
+
+def build_inputs(cls, labels, clips, logs, enroll_session, test_sessions, roster, only_serial=None,
+                 ref_logs=None):
     roster = sorted(roster)
+    for s in (enroll_session, *test_sessions):
+        check_complete(clips, logs, ref_logs, s)
     lab = labels[labels.labelled]
     mapping, truth, cams, summ, skipped_all = [], [], [], [], []
     enroll_ok, _ = session_clips(clips, logs, enroll_session)
@@ -120,12 +135,16 @@ def main(argv=None):
     ap.add_argument('--test_sessions', nargs='+', required=True)
     ap.add_argument('--gallery_labels', required=True, help='labels.pkl of the gallery that defines the roster')
     ap.add_argument('--only_serial')
+    ap.add_argument('--ref_logs', help='extraction logs: every clip usable there must be usable in --logs '
+                    '(set with an embedder root)')
+    ap.add_argument('--camera_overrides', default=str(CAMERA_OVERRIDES),
+                    help='camera serials of clips that index.csv lacks (default docs/camera_overrides.csv)')
     ap.add_argument('--out_dir', required=True)
     a = ap.parse_args(argv)
     with open(a.gallery_labels, 'rb') as f:
         roster = set(pickle.load(f))
-    res = build_inputs(a.cls, read_labels(a.labels), clip_table(a.index), a.logs, a.enroll_session,
-                       a.test_sessions, roster, a.only_serial)
+    res = build_inputs(a.cls, read_labels(a.labels), clip_table(a.index, a.camera_overrides), a.logs,
+                       a.enroll_session, a.test_sessions, roster, a.only_serial, a.ref_logs)
     out = Path(a.out_dir)
     out.mkdir(parents=True, exist_ok=True)
     for k, df in res.items():

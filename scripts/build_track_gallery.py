@@ -33,16 +33,30 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 UNIDENTIFIED = 'UNIDENTIFIED'
+CAMERA_OVERRIDES = ROOT / 'docs' / 'camera_overrides.csv'  # log_dir, camera, camera_serial, basis
 
 
-def clip_table(index_csv):
-    """{(session dir name, camera): row dict} of index.csv (serial, roll_call, start, duration...)."""
+def read_overrides(path=CAMERA_OVERRIDES):
+    """{(session dir name, camera): serial} of the tracked camera override table (clips whose serial was
+    found by looking at the frames; index.csv is not rewritten). No file: no overrides."""
+    if not path or not Path(path).exists():
+        return {}
+    df = pd.read_csv(path, keep_default_na=False, dtype=str)
+    return {(Path(r.log_dir).name, r.camera): r.camera_serial.strip() for r in df.itertuples()
+            if r.camera_serial.strip()}
+
+
+def clip_table(index_csv, overrides=CAMERA_OVERRIDES):
+    """{(session dir name, camera): row dict} of index.csv (serial, roll_call, start, duration...); the
+    serial of a clip in the override table (docs/camera_overrides.csv, or a path; None: no overrides)
+    replaces the index value."""
     idx = pd.read_csv(index_csv, keep_default_na=False)
+    ov = read_overrides(overrides)
     out = {}
     for r in idx.to_dict('records'):
         r['session_dir'] = Path(r['log_dir']).name
         r['roll_call'] = str(r['roll_call']).strip().lower() in ('1', 'true', 't', 'yes')
-        r['serial'] = r.get('camera_serial') or UNIDENTIFIED
+        r['serial'] = ov.get((r['session_dir'], str(r['camera']))) or r.get('camera_serial') or UNIDENTIFIED
         out[(r['session_dir'], str(r['camera']))] = r
     return out
 
@@ -74,6 +88,8 @@ def source_faces(labels, logs, enroll_session, clips, exclude_serials=(), emb_ro
         if serial in exclude_serials:
             continue
         faces = pd.read_csv(Path(logs) / enroll_session / f'{camera}.csv')
+        if not (emb_dir / f'{camera}.npy').exists():
+            raise SystemExit(f'{emb_dir / (camera + ".npy")} missing: re-embed the clip first')
         emb = np.load(emb_dir / f'{camera}.npy').astype(np.float32)
         if len(faces) != len(emb):
             raise SystemExit(f'{camera}: {len(faces)} rows but {len(emb)} embeddings')
@@ -112,7 +128,7 @@ def source_landmarks(faces, clips, session, aligner=None):
 
 
 def build_source(a):
-    clips = clip_table(a.index)
+    clips = clip_table(a.index, a.camera_overrides)
     labels = read_labels(a.labels)
     emb, faces = source_faces(labels, a.logs, a.enroll_session, clips, set(a.exclude_serial or ()),
                               a.emb_root, a.min_width, a.min_norm)
@@ -151,14 +167,23 @@ def build_index(a):
     if not version:
         raise SystemExit('--from_manifest must be manifest_<version>.csv')
     version = version.group(1)
-    params = json.loads((man_path.parent / f'params_{version}.json').read_text())
-    src = Path(a.src_dir or params['gallery_dir'])
-    emb = np.load(src / 'embeddings.npy')
-    sha = hashlib.sha1(np.ascontiguousarray(emb).tobytes()).hexdigest()
-    if sha != params['embeddings_sha1']:
-        raise SystemExit(f'{src}/embeddings.npy is not the file that was cleaned (sha1 differs)')
-    paths = [p for p in (src / 'list.txt').read_text().splitlines() if p.strip()]
+    if a.same_faces and not a.src_dir:
+        raise SystemExit('--same_faces needs --src_dir (the other embedder\'s source folder)')
     man = pd.read_csv(man_path, keep_default_na=False)
+    if a.same_faces:
+        src = Path(a.src_dir)
+        emb = np.load(src / 'embeddings.npy')
+    else:
+        params = json.loads((man_path.parent / f'params_{version}.json').read_text())
+        src = Path(a.src_dir or params['gallery_dir'])
+        emb = np.load(src / 'embeddings.npy')
+        sha = hashlib.sha1(np.ascontiguousarray(emb).tobytes()).hexdigest()
+        if sha != params['embeddings_sha1']:
+            raise SystemExit(f'{src}/embeddings.npy is not the file that was cleaned (sha1 differs)')
+    paths = [p for p in (src / 'list.txt').read_text().splitlines() if p.strip()]
+    if a.same_faces and (len(emb) != len(paths) or set(paths) != set(man.path) or len(set(paths)) != len(paths)):
+        raise SystemExit(f'{man_path} and {src}/list.txt are not the same faces: a baseline gallery must reuse '
+                         'embedder A\'s kept-face manifest on exactly its faces')
     pos = {p: i for i, p in enumerate(paths)}
     kept = man[man.kept.astype(str).str.lower() == 'true']
     rows = [pos[p] for p in kept.path]  # manifest order = clean() order; row index by path
@@ -181,6 +206,8 @@ def main(argv=None):
     ap.add_argument('--logs', default='downloads/logs')
     ap.add_argument('--enroll_session')
     ap.add_argument('--index', default='downloads/logs/index.csv')
+    ap.add_argument('--camera_overrides', default=str(CAMERA_OVERRIDES),
+                    help='camera serials of clips that index.csv lacks (default docs/camera_overrides.csv)')
     ap.add_argument('--exclude_serial', nargs='*', help='camera serials left out (leave-camera-out)')
     ap.add_argument('--emb_root', help='other embedder: <emb_root>/<session>/<camera>.npy')
     ap.add_argument('--min_width', type=float, default=40)
@@ -190,6 +217,9 @@ def main(argv=None):
     ap.add_argument('--landmarks_csv', help='use this landmark table (e.g. of the embedder-A run) instead of --landmarks')
     ap.add_argument('--from_manifest', help='manifest_<version>.csv of clean_gallery: write index.faiss')
     ap.add_argument('--src_dir', help='with --from_manifest: folder of embeddings.npy and list.txt')
+    ap.add_argument('--same_faces', action='store_true',
+                    help='with --from_manifest and --src_dir: the manifest was made with another embedder on the '
+                    'same faces (baselines): skip the sha1 check, require the same face list')
     a = ap.parse_args(argv)
     if a.from_manifest:
         build_index(a)

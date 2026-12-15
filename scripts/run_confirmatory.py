@@ -34,6 +34,7 @@ analysis/audit_confirmations.py is optional: without it the audit file is not wr
 without --audit (strict numbers cannot be computed then; the message says so).
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -57,6 +58,9 @@ SEED = 20260101
 FAD_GRID = [(h, s, p) for p in (0, 1) for h in (3, 2) for s in (5, 0)]
 DEFAULT_OUT = 'downloads/confirmatory'
 THRESHOLD_FILE = 'docs/baseline_thresholds.md'
+GUARD_TAGS = ('confirmatory-protocol-v1', 'confirmatory-labels-locked')
+LOCK_FILE = 'docs/confirmatory_locks.sha1'
+PROTECTED_SESSIONS = {s for c in ('X', 'Y', 'Z') for s in CLASSES.get(c, [])}  # real X/Y/Z logs: guarded
 
 
 def read_thresholds(path):
@@ -69,10 +73,29 @@ def read_thresholds(path):
     return found
 
 
+def read_embedder(path):
+    """The embedder a thresholds file is for: a line like "embedder: QCFace_ir100" (None if absent)."""
+    for line in Path(path).read_text().splitlines():
+        m = re.match(r'^\s*[-*]?\s*`?embedder`?\s*[:=]\s*(\S+)', line)
+        if m:
+            return m.group(1).strip('`')
+    return None
+
+
+def _slug(s):
+    return re.sub(r'[^a-z0-9]', '', str(s).lower())
+
+
 def baseline_thresholds(a):
     """Thresholds of a baseline embedder run (--emb_root), or None for embedder A. Exits unless they
-    are explicit (CLI or file) and --out_root is given and is not the default output of embedder A."""
+    are explicit (CLI or file) and --out_root is given and is not the default output of embedder A.
+    A thresholds file must name the embedder (line "embedder: <name of the --emb_root folder>")."""
     if not a.emb_root:
+        given = [f'--{k}' for k in ('tau', 'delta', 'rho', 'top_k', 'tau_b0', 'thresholds_file')
+                 if getattr(a, k, None) is not None]
+        if given:
+            raise SystemExit(f'{" ".join(given)} only apply to a baseline embedder (--emb_root); embedder A '
+                             'always runs the frozen presets')
         return None
     cli = {k: getattr(a, k) for k in ('tau', 'delta', 'rho', 'tau_b0') if getattr(a, k) is not None}
     if cli and len(cli) < 4:
@@ -85,6 +108,11 @@ def baseline_thresholds(a):
             raise SystemExit(f'--emb_root needs explicit thresholds: --tau --delta --rho, or {path} '
                              '(ArcFace thresholds are never reused for another embedder)')
         thr = read_thresholds(path)
+        named = read_embedder(path)
+        if named is None or _slug(named) != _slug(Path(a.emb_root).name):
+            raise SystemExit(f'{path} is for embedder {named!r} but --emb_root is {Path(a.emb_root).name!r}: '
+                             'add a line "embedder: <emb_root folder name>" that matches (thresholds of '
+                             'another embedder must never be used)')
         missing = [k for k in ('tau', 'delta', 'rho', 'tau_b0') if k not in thr]
         if missing:
             raise SystemExit(f'{path}: no value for {missing} (lines like "tau: 0.31")')
@@ -162,6 +190,10 @@ class Runner:
                             if self.thr else [])
         self.which = getattr(a, 'which', 'all')
         self.gate = getattr(a, 'pose_gate', False)
+        self.floor = []  # enrolled students below rho * K gallery vectors (protocol section 9)
+        p = PRESETS['paper_b2']
+        self.floor_rho = float((self.thr or {}).get('rho', p['rho']))
+        self.floor_k = float((self.thr or {}).get('top_k', p['top_k']))
 
     def gallery(self, cls, enroll, name, exclude=None):
         """Builds <class>/<name> (source in <name>_src). Returns False if no face is left."""
@@ -169,10 +201,14 @@ class Runner:
         src, full = d / f'{name}_src', d / name
         cmd = [PY, 'scripts/build_track_gallery.py', '--class', cls, '--labels', Path(self.a.labels_root) / cls / 'labels.csv',
                '--logs', self.a.logs, '--enroll_session', enroll, '--index', self.a.index, '--out_dir', src]
+        if getattr(self.a, 'camera_overrides', None):
+            cmd += ['--camera_overrides', self.a.camera_overrides]
         if self.a.emb_root:
             cmd += ['--emb_root', self.a.emb_root]
         if exclude:
             cmd += ['--exclude_serial', exclude]
+        elif self.a.emb_root:
+            pass  # same faces as embedder A (its manifest below); no landmarks needed
         elif self.gate and getattr(self.a, 'landmarks_root', None):  # landmarks of an earlier run (same faces, other embedder)
             cmd += ['--landmarks_csv', Path(self.a.landmarks_root) / cls / 'gallery_full_src' / 'landmarks.csv']
         elif self.gate:
@@ -180,6 +216,15 @@ class Runner:
         if run(cmd, ok_codes=(0, 3) if exclude else (0,)) == 3:
             print(f'{cls}: no faces left without {exclude}: leave-camera-out skipped for this serial')
             return False
+        if self.a.emb_root:  # baseline: embedder A's kept-face manifest, this embedder's vectors of the same faces
+            ref = Path(self.a.landmarks_root) / cls / name / 'manifest_v1.csv'
+            if not ref.exists():
+                raise SystemExit(f'{ref} not found: --ref_root must be the output of the embedder A run '
+                                 '(its kept-face manifest defines the baseline gallery)')
+            run([PY, 'scripts/build_track_gallery.py', '--class', cls, '--from_manifest', ref, '--src_dir', src,
+                 '--same_faces', '--out_dir', full])
+            self.note_floor(cls, name, full)
+            return True
         # leave-camera-out galleries reuse the landmark table of the full source (paths are the same)
         gate = ['--pose_csv', d / 'gallery_full_src' / 'landmarks.csv',
                 *[x for k, v in GATE_MAIN.items() for x in (f'--pose_{k}', f'{v:g}')]] if self.gate else []
@@ -187,13 +232,26 @@ class Runner:
              '--list', src / 'list.txt', '--out_dir', full, *CLEAN_DEFAULTS, *gate])
         run([PY, 'scripts/build_track_gallery.py', '--class', cls, '--from_manifest', full / 'manifest_v1.csv',
              '--out_dir', full])
+        self.note_floor(cls, name, full)
         return True
+
+    def note_floor(self, cls, name, full):
+        """Enrolled students with fewer than rho * K vectors: B2/B3/B4 cannot confirm them (protocol 9-10)."""
+        v = pd.read_csv(full / 'gallery_vectors.csv')
+        v = v[v.vectors < self.floor_rho * self.floor_k]
+        self.floor += [dict(**{'class': cls}, gallery=name, identity=i, vectors=int(n),
+                            floor=self.floor_rho * self.floor_k, rho=self.floor_rho, top_k=self.floor_k)
+                       for i, n in zip(v.identity, v.vectors)]
 
     def inputs(self, cls, enroll, tests, gal, out_dir, serial=None):
         cmd = [PY, 'scripts/make_confirmatory_inputs.py', '--class', cls, '--labels',
                Path(self.a.labels_root) / cls / 'labels.csv', '--index', self.a.index, '--logs', self.logs,
                '--enroll_session', enroll, '--test_sessions', *tests, '--gallery_labels', gal / 'labels.pkl',
                '--out_dir', out_dir]
+        if self.a.emb_root:  # every clip usable in the extraction logs must be usable in the embedder root
+            cmd += ['--ref_logs', self.a.logs]
+        if getattr(self.a, 'camera_overrides', None):
+            cmd += ['--camera_overrides', self.a.camera_overrides]
         run(cmd + (['--only_serial', serial] if serial else []))
 
     def replay(self, mapping, gal, out_csv, dump, extra):
@@ -303,9 +361,87 @@ class Runner:
                        self.out / 'stats_lco')
         return True
 
+    def compare_embedders(self, replay, truth, audit):
+        """Paired comparison of embedder A (the --ref_root run) and this baseline embedder on the headline
+        rules (B4n3, B2): both replay tables concatenated with an embedder column, one statistics call,
+        the first rule (B4n3 of A) is the reference of the paired differences (protocol section 14)."""
+        ref = Path(self.a.landmarks_root)
+        files = [ref / f for f in ('replay_all.csv', 'audit_all.csv', 'truth_all.csv')]
+        if audit is None or not all(f.exists() for f in files):
+            print(f'NOTE: no paired embedder comparison: {ref} lacks replay_all.csv, audit_all.csv or truth_all.csv')
+            return False
+        ra, aa, ta = (pd.read_csv(f) for f in files)
+        pairs = lambda t: set(zip(t.session.astype(str), t.identity.astype(str)))  # noqa: E731
+        if pairs(ta) != pairs(truth):
+            print('NOTE: no paired embedder comparison: the two runs have different sessions or rosters')
+            return False
+        name = re.sub(r'[^A-Za-z0-9_]', '_', Path(self.a.emb_root).name)
+        both_r = pd.concat([ra.assign(embedder='A'), replay.assign(embedder=name)], ignore_index=True)
+        both_a = pd.concat([aa.assign(embedder='A'), audit.assign(embedder=name)], ignore_index=True)
+        rules = [f"{n}_{e}:{dict(RULES)[n]},embedder={e},gallery=full,level=session"
+                 for n in HEADLINE for e in ('A', name)]
+        self.stats('embedders', both_r, truth, both_a, rules, self.out / 'stats_embedders')
+        return True
 
-def git(*args):
-    return subprocess.run(['git', *args], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+
+def git(*args, root=ROOT):
+    return subprocess.run(['git', *args], cwd=root, capture_output=True, text=True).stdout.strip()
+
+
+def git_rc(*args, root=ROOT):
+    return subprocess.run(['git', *args], cwd=root, capture_output=True, text=True).returncode
+
+
+def tag_ancestry(root=ROOT):
+    """({guard tag: is an ancestor of HEAD}, [every confirmatory-* tag that is an ancestor of HEAD])."""
+    def anc(t):
+        return git_rc('merge-base', '--is-ancestor', f'refs/tags/{t}', 'HEAD', root=root) == 0
+    have = [t for t in git('tag', '--list', 'confirmatory-*', root=root).split() if anc(t)]
+    return {t: t in have for t in GUARD_TAGS}, have
+
+
+def protected_classes(classes, cfg):
+    """Classes whose sessions are real X/Y/Z logs (synthetic worlds and class_1 are not guarded)."""
+    return [c for c in classes if set(cfg[c]) & PROTECTED_SESSIONS]
+
+
+def check_locks(guarded, labels_root, root=ROOT):
+    """Refuses (SystemExit) a replay of real X/Y/Z classes unless both tags exist and are ancestors of
+    HEAD, tracked files are clean, and docs/confirmatory_locks.sha1 matches every file it lists and lists
+    the labels.csv of each guarded class. Returns the sha1 of the lock file."""
+    root = Path(root)
+    bad = []
+    for t in GUARD_TAGS:
+        if git_rc('rev-parse', '-q', '--verify', f'refs/tags/{t}', root=root) != 0:
+            bad.append(f'tag {t} does not exist')
+        elif git_rc('merge-base', '--is-ancestor', f'refs/tags/{t}', 'HEAD', root=root) != 0:
+            bad.append(f'tag {t} is not an ancestor of HEAD')
+    if git('status', '--porcelain', '--untracked-files=no', root=root):
+        bad.append('tracked files have uncommitted changes (commit first)')
+    lock, listed = root / LOCK_FILE, set()
+    if not lock.exists():
+        bad.append(f'{LOCK_FILE} does not exist')
+    else:
+        entries = [re.match(r'^([0-9a-f]{40}) [ *](.+)$', l) for l in lock.read_text().splitlines() if l.strip()]
+        if not entries or None in entries:
+            bad.append(f'{LOCK_FILE} is empty or has lines that are not "<sha1>  <path>"')
+        else:
+            wrong = []
+            for m in entries:
+                p = (root / m.group(2)).resolve()
+                listed.add(p)
+                if not p.is_file() or hashlib.sha1(p.read_bytes()).hexdigest() != m.group(1):
+                    wrong.append(m.group(2))
+            if wrong:
+                bad.append(f'{len(wrong)} files differ from {LOCK_FILE} or are missing, e.g. {wrong[:3]}')
+        for c in guarded:
+            lab = (Path(labels_root) / c / 'labels.csv').resolve()
+            if lab not in listed:
+                bad.append(f'{LOCK_FILE} does not list the labels of class {c} ({lab})')
+    if bad:
+        raise SystemExit('REFUSED: replay of real X/Y/Z classes ' + '/'.join(guarded) + ' needs the frozen '
+                         'protocol (docs/confirmatory_protocol.md section 15): ' + '; '.join(bad))
+    return hashlib.sha1(lock.read_bytes()).hexdigest()
 
 
 def main(argv=None):
@@ -326,22 +462,36 @@ def main(argv=None):
                          'all: also B0, B1, B3, B4 n_min 1 and the FAD grid (secondary)')
     ap.add_argument('--no_pose_gate', dest='pose_gate', action='store_false',
                     help='gallery without the pose gate (sensitivity run; needs its own --out_root)')
-    ap.add_argument('--landmarks_root', help='reuse <root>/<class>/gallery_full_src/landmarks.csv of an earlier '
-                    'run (baseline embedders use the embedder-A landmarks: same faces, same gate)')
+    ap.add_argument('--ref_root', '--landmarks_root', dest='landmarks_root',
+                    help='output root of an embedder A run. With --emb_root (required): its '
+                    '<class>/gallery_*/manifest_v1.csv define the baseline galleries (same faces and gate, other '
+                    'embeddings). Without: reuse its landmark tables (gallery_full_src/landmarks.csv)')
+    ap.add_argument('--camera_overrides', help='camera serials of clips that index.csv lacks '
+                    '(default docs/camera_overrides.csv)')
     ap.add_argument('--skip_lco', action='store_true', help='no leave-camera-out galleries and replays')
     ap.add_argument('--dev_session_clusters', action='store_true', help='dry runs only, see the docstring')
     a = ap.parse_args(argv)
     a.out_root_given = a.out_root is not None
     a.out_root = a.out_root or DEFAULT_OUT
     a.thr = baseline_thresholds(a)
-    if not a.pose_gate and not a.out_root_given:
+    if a.emb_root and not a.landmarks_root:
+        raise SystemExit('--emb_root needs --ref_root (the output root of the embedder A run): its kept-face '
+                         'manifests define the baseline galleries')
+    default_out = (ROOT / DEFAULT_OUT).resolve()
+    if not a.pose_gate and Path(a.out_root).resolve() == default_out:
         raise SystemExit('--no_pose_gate needs its own --out_root (not the default): the gated results of '
                          'the protocol must not be overwritten or mixed')
-    for k in ('labels_root', 'logs', 'index', 'emb_root', 'out_root', 'classes_json', 'landmarks_root'):
+    for k in ('labels_root', 'logs', 'index', 'emb_root', 'out_root', 'classes_json', 'landmarks_root',
+              'camera_overrides'):
         if getattr(a, k):
             setattr(a, k, str(Path(getattr(a, k)).resolve()))
     classes = json.loads(Path(a.classes_json).read_text()) if a.classes_json else CLASSES
+    guarded = protected_classes(a.classes, classes)
+    lock_sha1 = check_locks(guarded, a.labels_root) if guarded else None
     r, out = Runner(a), Path(a.out_root)
+    if out.exists() and any(out.iterdir()):
+        raise SystemExit(f'--out_root {out} is not empty: results are never overwritten or mixed '
+                         '(use a new folder)')
     out.mkdir(parents=True, exist_ok=True)
     rep, acc, truth, cams, summ, lco_r, lco_t, lco_a = [], [], [], [], [], [], [], []
     for cls in a.classes:
@@ -362,6 +512,8 @@ def main(argv=None):
     accepted.to_csv(out / 'accepted_all.csv', index=False)
     truth.to_csv(out / 'truth_all.csv', index=False)
     cams.to_csv(out / 'cameras_all.csv', index=False)
+    pd.DataFrame(r.floor, columns=['class', 'gallery', 'identity', 'vectors', 'floor', 'rho', 'top_k']) \
+        .to_csv(out / 'floor_table.csv', index=False)  # enrolled students with < rho * K vectors, per gallery
     pd.concat(summ, ignore_index=True).to_csv(out / 'summary_all.csv', index=False)
     lco = ()
     if lco_r:
@@ -372,13 +524,14 @@ def main(argv=None):
     if (ROOT / 'analysis' / 'audit_confirmations.py').exists():
         labels = [Path(a.labels_root) / c / 'labels.csv' for c in a.classes]
         run([PY, '-m', 'analysis.audit_confirmations', '--accepted', out / 'accepted_all.csv', '--replay',
-             out / 'replay_all.csv', '--labels', *labels, '--out', out / 'audit'])
+             out / 'replay_all.csv', '--labels', *labels, '--truth', out / 'truth_all.csv', '--out', out / 'audit'])
         audit = pd.read_csv(out / 'audit' / 'audit.csv')
         audit.to_csv(out / 'audit_all.csv', index=False)
         if lco_a:  # lco galleries (B2 only: no replay needed) and the full-gallery rows of the same sessions
             pd.concat(lco_a, ignore_index=True).to_csv(out / 'accepted_lco.csv', index=False)
             run([PY, '-m', 'analysis.audit_confirmations', '--accepted', out / 'accepted_lco.csv',
-                 '--replay', out / 'replay_lco.csv', '--labels', *labels, '--out', out / 'audit_lco'])
+                 '--replay', out / 'replay_lco.csv', '--labels', *labels, '--truth', out / 'truth_lco.csv',
+                 '--out', out / 'audit_lco'])
             lco_audit = pd.concat([audit[audit.session.isin(set(lco[0].session))],
                                    pd.read_csv(out / 'audit_lco' / 'audit.csv')], ignore_index=True)
             lco = (*lco, lco_audit)
@@ -388,10 +541,13 @@ def main(argv=None):
              '--labels', *[Path(a.labels_root) / c / 'labels.csv' for c in a.classes], '--truth', out / 'truth_all.csv',
              '--mapping', *[out / c / 'mapping.csv' for c in a.classes], '--n_boot', a.n_boot, '--out', out / 'probes'])
     done = r.all_stats(replay, truth, audit, lco, cams)
+    paired = r.compare_embedders(replay, truth, audit) if done and a.emb_root else False
+    guard_tags, anc_tags = tag_ancestry()
     (out / 'run_info.json').write_text(json.dumps(dict(
-        commit=git('rev-parse', 'HEAD'), tags=git('tag', '--points-at', 'HEAD').split(),
-        dirty=bool(git('status', '--porcelain')), time=time.strftime('%Y-%m-%d %H:%M:%S'),
-        argv=sys.argv, python=PY, presets={k: PRESETS[k] for k in PRESETS}, statistics_run=done, pose_gate=GATE_MAIN if a.pose_gate else None, rule_set=a.which,
+        commit=git('rev-parse', 'HEAD'), tags_ancestors_of_head=anc_tags, guard_tags_are_ancestors=guard_tags,
+        guarded_classes=guarded, lock_file_sha1=lock_sha1, emb_root=a.emb_root, ref_root=a.landmarks_root,
+        dirty=bool(git('status', '--porcelain', '--untracked-files=no')), time=time.strftime('%Y-%m-%d %H:%M:%S'),
+        argv=sys.argv, python=PY, presets={k: PRESETS[k] for k in PRESETS}, statistics_run=done, paired_embedder_comparison=paired, pose_gate=GATE_MAIN if a.pose_gate else None, rule_set=a.which,
         stats_cluster_by_identity=stats_has_cluster_by(), audit_used=audit is not None), indent=1))
     print(f'done -> {out}')
 
