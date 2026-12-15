@@ -180,13 +180,27 @@ def nonenrolled_probes(uni, acc, traced, n_boot, seed=SEED):
     return rows
 
 
-def select(df, cols, key):
-    """Rows of df whose columns cols equal the (normalised) values of key."""
-    m = np.ones(len(df), bool)
+def norm_columns(df, cols):
+    """{column: object array of norm(value)} computed once per distinct value (norm per row is slow on
+    millions of rows; Series.map would turn None into NaN)."""
+    out = {}
     for c in cols:
-        want = norm(key[c])
-        m &= np.fromiter((norm(v) == want for v in df[c]), bool, len(df))  # not Series.map: it turns None into NaN
-    return df[m]
+        codes, uniq = pd.factorize(df[c])
+        out[c] = np.array([*[norm(u) for u in uniq], None], dtype=object)[codes]  # code -1 (NaN) -> None
+    return out
+
+
+class Keyed:
+    """df with its rows indexed by the normalised values of some columns: rows(key) is O(1)."""
+
+    def __init__(self, df, norms, cols):
+        self.df, self.cols = df, list(cols)
+        self.pos = {}
+        for i, k in enumerate(zip(*[norms[c] for c in self.cols])):
+            self.pos.setdefault(k, []).append(i)
+
+    def rows(self, rest):
+        return self.df.iloc[self.pos.get(tuple(norm(rest[c]) for c in self.cols), [])]
 
 
 def run(accepted, replay, labels, roster, mapping, n_boot, read_faces=None, read_interval=read_interval):
@@ -207,11 +221,17 @@ def run(accepted, replay, labels, roster, mapping, n_boot, read_faces=None, read
     intervals = sorted({norm(r['sample_interval']) for r in variants.values()
                         if str(r.get('rule')) == 'FAD' and norm(r.get('sample_interval')) not in (None, 0.0)})
     uni = universe(mapping, labels, roster, read_faces, intervals, read_interval)
+    pcols_ = [c for c in kcols if c != 'class']
+    an = norm_columns(acc, kcols)
+    rn = None if rp is None else norm_columns(rp, kcols)
+    index = {cols_key: (Keyed(acc, an, c_), None if rp is None else Keyed(rp, rn, c_))
+             for cols_key, c_ in (('k', kcols), ('p', pcols_))}
     fr, pr = [], []
 
     def block(rest, cls_filter, class_tag, cols):
-        g = select(acc, cols, rest)
-        r = None if rp is None else select(rp, cols, rest)
+        ka, kr = index['k' if cols is kcols else 'p']
+        g = ka.rows(rest)
+        r = None if kr is None else kr.rows(rest)
         tag = {c: ('' if pd.isna(rest[c]) else rest[c]) for c in cols}
         for c in gcols:  # columns the replay lacks: carried from the accepted rows (blank if none)
             if c not in tag:
@@ -232,7 +252,7 @@ def run(accepted, replay, labels, roster, mapping, n_boot, read_faces=None, read
         pooled = {}
         for key, rest in variants.items():
             pooled.setdefault(tuple(k for c, k in zip(kcols, key) if c != 'class'), rest)
-        pcols = [c for c in kcols if c != 'class']
+        pcols = pcols_
         for key in sorted(pooled, key=repr):
             block(pooled[key], None, 'ALL', pcols)
     return pd.DataFrame(fr), pd.DataFrame(pr)

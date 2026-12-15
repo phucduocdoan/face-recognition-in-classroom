@@ -49,6 +49,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from analysis.track_cluster import CLASSES  # noqa: E402
 from config.settings import PRESETS  # noqa: E402
+from scripts.build_track_gallery import CAMERA_OVERRIDES  # noqa: E402
 from scripts.face_pose import GATE_MAIN  # noqa: E402
 
 PY = sys.executable
@@ -60,6 +61,11 @@ DEFAULT_OUT = 'downloads/confirmatory'
 THRESHOLD_FILE = 'docs/baseline_thresholds.md'
 GUARD_TAGS = ('confirmatory-protocol-v1', 'confirmatory-labels-locked')
 LOCK_FILE = 'docs/confirmatory_locks.sha1'
+BASELINES_LOCK_FILE = 'docs/confirmatory_locks_baselines.sha1'  # embedder files, may be written after the first run
+REAL_LOGS = ROOT / 'downloads' / 'logs'
+LOCK_SUFFIXES = ('.csv', '.npy', '.json')
+CALIB_DIR = 'downloads/results/baseline_calib'
+KNOWN_EMBEDDERS = (('QCFace', 'Q'), ('E_', 'E'), ('D_', 'D'))  # folder name prefix -> letter
 PROTECTED_SESSIONS = {s for c in ('X', 'Y', 'Z') for s in CLASSES.get(c, [])}  # real X/Y/Z logs: guarded
 
 
@@ -86,6 +92,36 @@ def _slug(s):
     return re.sub(r'[^a-z0-9]', '', str(s).lower())
 
 
+def known_letter(emb_root):
+    name = Path(emb_root).name
+    return next((l for pre, l in KNOWN_EMBEDDERS if name.startswith(pre)), None)
+
+
+def reference_thresholds(letter, root=ROOT):
+    """{source: thresholds} of a known baseline embedder: the per-model file and the values table of
+    docs/baseline_thresholds.md (B0 row -> tau_b0, B2 row -> tau, delta, rho)."""
+    out = {}
+    f = Path(root) / CALIB_DIR / f'thresholds_{letter}.txt'
+    if f.exists():
+        out[str(f)] = {'top_k': 200.0, **read_thresholds(f)}
+    doc = Path(root) / THRESHOLD_FILE
+    if doc.exists():
+        t = {'top_k': 200.0}
+        for line in doc.read_text().splitlines():
+            c = [x.strip() for x in line.strip().strip('|').split('|')]
+            if line.startswith('|') and len(c) >= 5 and f'({letter})' in c[0]:
+                try:
+                    if c[1] == 'B0':
+                        t['tau_b0'] = float(c[2])
+                    elif c[1] == 'B2':
+                        t.update(tau=float(c[2]), delta=float(c[3]), rho=float(c[4]))
+                except ValueError:
+                    pass
+        if {'tau', 'delta', 'rho', 'tau_b0'} <= set(t):
+            out[THRESHOLD_FILE] = t
+    return out
+
+
 def baseline_thresholds(a):
     """Thresholds of a baseline embedder run (--emb_root), or None for embedder A. Exits unless they
     are explicit (CLI or file) and --out_root is given and is not the default output of embedder A.
@@ -102,7 +138,17 @@ def baseline_thresholds(a):
         raise SystemExit('--emb_root: give --tau, --delta, --rho and --tau_b0 together (B0 has its own tau)')
     if cli:
         thr = {**cli, 'top_k': a.top_k if a.top_k is not None else 200.0}
+        a.thr_source = 'command line'
+        letter = known_letter(a.emb_root)
+        if letter:  # a known embedder (Q, E, D): the command line must repeat the recorded values
+            ref = reference_thresholds(letter)
+            hit = [src for src, t in ref.items() if all(abs(t.get(k, -1) - v) < 1e-9 for k, v in thr.items())]
+            if not hit:
+                raise SystemExit(f'embedder {letter}: --tau/--delta/--rho/--tau_b0/--top_k {thr} differ from the '
+                                 f'recorded values {ref or "(none found)"} in {THRESHOLD_FILE} / the per-model file')
+            a.thr_source = 'command line, equal to ' + ' and '.join(hit)
     else:
+        a.thr_source = str(a.thresholds_file or THRESHOLD_FILE)
         path = Path(a.thresholds_file) if a.thresholds_file else ROOT / THRESHOLD_FILE
         if not path.exists():
             raise SystemExit(f'--emb_root needs explicit thresholds: --tau --delta --rho, or {path} '
@@ -366,15 +412,16 @@ class Runner:
         rules (B4n3, B2): both replay tables concatenated with an embedder column, one statistics call,
         the first rule (B4n3 of A) is the reference of the paired differences (protocol section 14)."""
         ref = Path(self.a.landmarks_root)
+        ref_run_info(ref, self.a.labels_root, self.a.classes)  # same labels, or stop
         files = [ref / f for f in ('replay_all.csv', 'audit_all.csv', 'truth_all.csv')]
         if audit is None or not all(f.exists() for f in files):
             print(f'NOTE: no paired embedder comparison: {ref} lacks replay_all.csv, audit_all.csv or truth_all.csv')
             return False
         ra, aa, ta = (pd.read_csv(f) for f in files)
-        pairs = lambda t: set(zip(t.session.astype(str), t.identity.astype(str)))  # noqa: E731
-        if pairs(ta) != pairs(truth):
-            print('NOTE: no paired embedder comparison: the two runs have different sessions or rosters')
-            return False
+        rows = lambda t: set(zip(t.session.astype(str), t.identity.astype(str), t.present.astype(int)))  # noqa: E731
+        if rows(ta) != rows(truth):
+            raise SystemExit('paired embedder comparison: the truth of the two runs differs (sessions, roster or '
+                             'who is present): both runs must use the same labels and clips')
         name = re.sub(r'[^A-Za-z0-9_]', '_', Path(self.a.emb_root).name)
         both_r = pd.concat([ra.assign(embedder='A'), replay.assign(embedder=name)], ignore_index=True)
         both_a = pd.concat([aa.assign(embedder='A'), audit.assign(embedder=name)], ignore_index=True)
@@ -400,15 +447,118 @@ def tag_ancestry(root=ROOT):
     return {t: t in have for t in GUARD_TAGS}, have
 
 
-def protected_classes(classes, cfg):
-    """Classes whose sessions are real X/Y/Z logs (synthetic worlds and class_1 are not guarded)."""
-    return [c for c in classes if set(cfg[c]) & PROTECTED_SESSIONS]
+def norm_session(s):
+    """Session name without directory part or trailing slashes."""
+    return Path(str(s).rstrip('/\\')).name
 
 
-def check_locks(guarded, labels_root, root=ROOT):
-    """Refuses (SystemExit) a replay of real X/Y/Z classes unless both tags exist and are ancestors of
-    HEAD, tracked files are clean, and docs/confirmatory_locks.sha1 matches every file it lists and lists
-    the labels.csv of each guarded class. Returns the sha1 of the lock file."""
+def file_sha1(path):
+    h = hashlib.sha1()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1 << 22), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _real_csvs(real_logs):
+    """{size: [paths]} of the clip csv logs of the real X/Y/Z sessions."""
+    out = {}
+    for s in sorted(PROTECTED_SESSIONS):
+        for p in sorted((Path(real_logs) / s).glob('*.csv')):
+            out.setdefault(p.stat().st_size, []).append(p)
+    return out
+
+
+def protected_classes(classes, cfg, logs=None, emb_root=None, real_logs=REAL_LOGS):
+    """Classes that are, or may be, the real X/Y/Z: a session name (trailing slashes ignored) of
+    analysis.track_cluster.CLASSES; or a log folder that resolves (symlinks too) to a real X/Y/Z session
+    folder; or a clip .csv under --logs / --emb_root with the same sha1 as a real X/Y/Z log. Synthetic
+    worlds and class_1 are not guarded. Stops honest mistakes (renamed sessions), not an attacker."""
+    real_dirs = {(Path(real_logs) / s).resolve() for s in PROTECTED_SESSIONS}
+    real = None
+    out = []
+    for c in classes:
+        sess = [norm_session(x) for x in cfg[c]]
+        hit = bool(set(sess) & PROTECTED_SESSIONS)
+        for root in ([] if hit else [r for r in (logs, emb_root) if r]):
+            for s in sess:
+                d = (Path(root) / s).resolve()
+                if d in real_dirs:
+                    hit = True
+                elif d.is_dir():
+                    real = _real_csvs(real_logs) if real is None else real
+                    for p in d.glob('*.csv'):
+                        if any(file_sha1(p) == file_sha1(q) for q in real.get(p.stat().st_size, [])):
+                            hit = True
+                            break
+                if hit:
+                    break
+            if hit:
+                break
+        if hit:
+            out.append(c)
+    return out
+
+
+def lock_inputs(cfg, classes, logs, index, labels_root, overrides, emb_root=None):
+    """Every file a run reads, resolved: the .csv/.npy/.json of each session folder of the classes under
+    logs (or, with emb_root, under emb_root: the baselines' own lock), and without emb_root also index.csv,
+    the camera overrides and the labels.csv of each class. Stops if a session folder is missing."""
+    files = set()
+    if not emb_root:
+        files |= {Path(index).resolve(), Path(overrides).resolve()}
+        files |= {(Path(labels_root) / c / 'labels.csv').resolve() for c in classes}
+    for c in classes:
+        for s in cfg[c]:
+            d = Path(emb_root or logs) / norm_session(s)
+            found = [p for p in d.iterdir() if p.is_file() and p.suffix in LOCK_SUFFIXES] if d.is_dir() else []
+            if not found:
+                raise SystemExit(f'no log files in {d}')
+            files |= {p.resolve() for p in found}
+    return sorted(files)
+
+
+def write_locks(path, files, root=ROOT):
+    """Writes "<sha1>  <path>" lines (paths relative to the repo root when inside it); never overwrites."""
+    path = Path(path)
+    if path.exists():
+        raise SystemExit(f'{path} exists: lock files are never overwritten')
+    lines = []
+    for p in files:
+        try:
+            shown = p.relative_to(Path(root).resolve())
+        except ValueError:
+            shown = p
+        lines.append(f'{file_sha1(p)}  {shown}')
+    path.write_text('\n'.join(lines) + '\n')
+    return len(lines)
+
+
+def _verify_lock(lock, root, bad):
+    """Resolved paths listed in a lock file; appends the problems (wrong sha1, missing file) to bad."""
+    listed = set()
+    entries = [re.match(r'^([0-9a-f]{40}) [ *](.+)$', l) for l in lock.read_text().splitlines() if l.strip()]
+    if not entries or None in entries:
+        bad.append(f'{lock.name} is empty or has lines that are not "<sha1>  <path>"')
+        return listed
+    wrong = []
+    for m in entries:
+        p = (root / m.group(2)).resolve()
+        listed.add(p)
+        if not p.is_file() or file_sha1(p) != m.group(1):
+            wrong.append(m.group(2))
+    if wrong:
+        bad.append(f'{len(wrong)} files differ from {lock.name} or are missing, e.g. {wrong[:3]}')
+    return listed
+
+
+def check_locks(guarded, labels_root, root=ROOT, cfg=None, needed=(), baseline_needed=None):
+    """Refuses (SystemExit) a replay of real X/Y/Z classes unless: both tags exist and are ancestors of
+    HEAD; tracked files are clean; the sessions and their roles equal analysis.track_cluster.CLASSES (cfg);
+    docs/confirmatory_locks.sha1 matches every file it lists and lists the labels.csv of each guarded class
+    and every file in needed (the inputs actually read); for a baseline run (baseline_needed given) the
+    second lock docs/confirmatory_locks_baselines.sha1 does the same for the embedder files.
+    Returns the sha1 of the lock file."""
     root = Path(root)
     bad = []
     for t in GUARD_TAGS:
@@ -418,30 +568,66 @@ def check_locks(guarded, labels_root, root=ROOT):
             bad.append(f'tag {t} is not an ancestor of HEAD')
     if git('status', '--porcelain', '--untracked-files=no', root=root):
         bad.append('tracked files have uncommitted changes (commit first)')
+    for c in guarded if cfg is not None else ():
+        if [norm_session(x) for x in cfg[c]] != CLASSES.get(c):
+            bad.append(f'class {c}: sessions {cfg[c]} are not the protocol sessions {CLASSES.get(c)} '
+                       '(first = enroll, others = test)')
     lock, listed = root / LOCK_FILE, set()
     if not lock.exists():
         bad.append(f'{LOCK_FILE} does not exist')
     else:
-        entries = [re.match(r'^([0-9a-f]{40}) [ *](.+)$', l) for l in lock.read_text().splitlines() if l.strip()]
-        if not entries or None in entries:
-            bad.append(f'{LOCK_FILE} is empty or has lines that are not "<sha1>  <path>"')
-        else:
-            wrong = []
-            for m in entries:
-                p = (root / m.group(2)).resolve()
-                listed.add(p)
-                if not p.is_file() or hashlib.sha1(p.read_bytes()).hexdigest() != m.group(1):
-                    wrong.append(m.group(2))
-            if wrong:
-                bad.append(f'{len(wrong)} files differ from {LOCK_FILE} or are missing, e.g. {wrong[:3]}')
+        listed = _verify_lock(lock, root, bad)
         for c in guarded:
             lab = (Path(labels_root) / c / 'labels.csv').resolve()
             if lab not in listed:
                 bad.append(f'{LOCK_FILE} does not list the labels of class {c} ({lab})')
+        absent = [p for p in needed if Path(p).resolve() not in listed]
+        if absent:
+            bad.append(f'{len(absent)} input files are not in {LOCK_FILE}, e.g. {[str(p) for p in absent[:3]]}')
+    missing = [p for p in needed if not Path(p).is_file()]
+    if missing:
+        bad.append(f'input files do not exist: {[str(p) for p in missing[:3]]}')
+    if baseline_needed is not None:
+        blk = root / BASELINES_LOCK_FILE
+        if not blk.exists():
+            bad.append(f'{BASELINES_LOCK_FILE} does not exist (embedder files are locked there)')
+        else:
+            blisted = _verify_lock(blk, root, bad)
+            absent = [p for p in baseline_needed if Path(p).resolve() not in blisted]
+            if absent:
+                bad.append(f'{len(absent)} embedder files are not in {BASELINES_LOCK_FILE}, e.g. '
+                           f'{[str(p) for p in absent[:3]]}')
     if bad:
         raise SystemExit('REFUSED: replay of real X/Y/Z classes ' + '/'.join(guarded) + ' needs the frozen '
                          'protocol (docs/confirmatory_protocol.md section 15): ' + '; '.join(bad))
-    return hashlib.sha1(lock.read_bytes()).hexdigest()
+    return file_sha1(lock)
+
+
+def changed_since(tag, root=ROOT):
+    """Tracked files that differ between the tag and the working tree (None if the tag does not exist)."""
+    if git_rc('rev-parse', '-q', '--verify', f'refs/tags/{tag}', root=root) != 0:
+        return None
+    return sorted(git('diff', '--name-only', f'refs/tags/{tag}', root=root).splitlines())
+
+
+def labels_sha1(labels_root, classes):
+    return {c: file_sha1(Path(labels_root) / c / 'labels.csv') for c in classes
+            if (Path(labels_root) / c / 'labels.csv').is_file()}
+
+
+def ref_run_info(ref_root, labels_root=None, classes=()):
+    """run_info.json of the embedder A run (--ref_root): must exist; its label hashes must equal the ones of
+    this run. Returns it."""
+    p = Path(ref_root) / 'run_info.json'
+    if not p.is_file():
+        raise SystemExit(f'{p} not found: --ref_root must be a finished embedder A run (run_info.json)')
+    info = json.loads(p.read_text())
+    mine = labels_sha1(labels_root, classes) if labels_root else {}
+    theirs = info.get('labels_sha1') or {}
+    if any(theirs.get(c) != h for c, h in mine.items()):
+        raise SystemExit(f'the labels of this run differ from the labels of the reference run {ref_root} '
+                         '(labels_sha1 in its run_info.json)')
+    return info
 
 
 def main(argv=None):
@@ -469,12 +655,15 @@ def main(argv=None):
     ap.add_argument('--camera_overrides', help='camera serials of clips that index.csv lacks '
                     '(default docs/camera_overrides.csv)')
     ap.add_argument('--skip_lco', action='store_true', help='no leave-camera-out galleries and replays')
+    ap.add_argument('--write_locks', metavar='FILE', help='write the lock file (sha1 of every input of this '
+                    'run: docs/confirmatory_locks.sha1, or with --emb_root docs/confirmatory_locks_baselines.sha1) '
+                    'and exit; never overwrites')
     ap.add_argument('--dev_session_clusters', action='store_true', help='dry runs only, see the docstring')
     a = ap.parse_args(argv)
     a.out_root_given = a.out_root is not None
     a.out_root = a.out_root or DEFAULT_OUT
-    a.thr = baseline_thresholds(a)
-    if a.emb_root and not a.landmarks_root:
+    a.thr = None if a.write_locks else baseline_thresholds(a)
+    if a.emb_root and not a.landmarks_root and not a.write_locks:
         raise SystemExit('--emb_root needs --ref_root (the output root of the embedder A run): its kept-face '
                          'manifests define the baseline galleries')
     default_out = (ROOT / DEFAULT_OUT).resolve()
@@ -486,9 +675,26 @@ def main(argv=None):
         if getattr(a, k):
             setattr(a, k, str(Path(getattr(a, k)).resolve()))
     classes = json.loads(Path(a.classes_json).read_text()) if a.classes_json else CLASSES
-    guarded = protected_classes(a.classes, classes)
-    lock_sha1 = check_locks(guarded, a.labels_root) if guarded else None
+    if a.emb_root and Path(a.emb_root).resolve() == Path(a.logs).resolve():
+        raise SystemExit('--emb_root is the same folder as --logs: a baseline needs its own embedder files')
+    guarded = protected_classes(a.classes, classes, a.logs, a.emb_root)
+    overrides = a.camera_overrides or str(CAMERA_OVERRIDES)
+    if a.write_locks:
+        files = lock_inputs(classes, a.classes, a.logs, a.index, a.labels_root, overrides, a.emb_root)
+        print(f'{write_locks(a.write_locks, files)} lines -> {a.write_locks}')
+        return
+    lock_sha1 = None
+    if guarded:
+        if not a.camera_overrides:
+            a.camera_overrides = overrides  # a guarded run always reads (and locks) the override file
+        lock_sha1 = check_locks(
+            guarded, a.labels_root, cfg=classes,
+            needed=lock_inputs(classes, a.classes, a.logs, a.index, a.labels_root, overrides),
+            baseline_needed=lock_inputs(classes, a.classes, a.logs, a.index, a.labels_root, overrides, a.emb_root)
+            if a.emb_root else None)
+    ref_info = ref_run_info(a.landmarks_root, a.labels_root, a.classes) if a.emb_root else None
     r, out = Runner(a), Path(a.out_root)
+    r.ref_info = ref_info
     if out.exists() and any(out.iterdir()):
         raise SystemExit(f'--out_root {out} is not empty: results are never overwritten or mixed '
                          '(use a new folder)')
@@ -543,11 +749,15 @@ def main(argv=None):
     done = r.all_stats(replay, truth, audit, lco, cams)
     paired = r.compare_embedders(replay, truth, audit) if done and a.emb_root else False
     guard_tags, anc_tags = tag_ancestry()
+    pose = (ref_info or {}).get('pose_gate') if a.emb_root else (GATE_MAIN if a.pose_gate else None)
     (out / 'run_info.json').write_text(json.dumps(dict(
         commit=git('rev-parse', 'HEAD'), tags_ancestors_of_head=anc_tags, guard_tags_are_ancestors=guard_tags,
         guarded_classes=guarded, lock_file_sha1=lock_sha1, emb_root=a.emb_root, ref_root=a.landmarks_root,
         dirty=bool(git('status', '--porcelain', '--untracked-files=no')), time=time.strftime('%Y-%m-%d %H:%M:%S'),
-        argv=sys.argv, python=PY, presets={k: PRESETS[k] for k in PRESETS}, statistics_run=done, paired_embedder_comparison=paired, pose_gate=GATE_MAIN if a.pose_gate else None, rule_set=a.which,
+        argv=sys.argv, python=PY, presets={k: PRESETS[k] for k in PRESETS}, statistics_run=done, paired_embedder_comparison=paired, pose_gate=pose, rule_set=a.which,
+        labels_sha1=labels_sha1(a.labels_root, a.classes), thresholds=a.thr,
+        thresholds_source=getattr(a, 'thr_source', None), ref_commit=(ref_info or {}).get('commit'),
+        files_changed_since_protocol_tag=changed_since(GUARD_TAGS[0]),
         stats_cluster_by_identity=stats_has_cluster_by(), audit_used=audit is not None), indent=1))
     print(f'done -> {out}')
 

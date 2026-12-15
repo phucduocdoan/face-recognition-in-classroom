@@ -494,6 +494,9 @@ def test_end_to_end_baseline_reuses_the_manifest(world, tmp_path):
               '--index', str(world / 'index.csv'), '--n_boot', '30', '--dev_session_clusters', '--no_pose_gate',
               '--set', 'primary']
     RC.main([*common, '--logs', str(world / 'logs'), '--out_root', str(outA)])
+    ri = json.loads((outA / 'run_info.json').read_text())
+    ri['pose_gate'] = {'max_yaw': 1.0, 'marker': 'from the reference run'}  # B must copy this, not its own flag
+    (outA / 'run_info.json').write_text(json.dumps(ri))
     RC.main([*common, '--logs', str(world / 'logs'), '--out_root', str(outB), '--emb_root', str(emb),
              '--ref_root', str(outA), '--tau', '0.62', '--delta', '0.2', '--rho', '0.8', '--tau_b0', '0.74'])
     for name in ('gallery_full', 'gallery_lco_SER1'):
@@ -511,10 +514,212 @@ def test_end_to_end_baseline_reuses_the_manifest(world, tmp_path):
     assert {'B4n3_A', 'B2_A', 'B4n3_emb', 'B2_emb'} <= set(m.rule)
     d = pd.read_csv(outB / 'stats_embedders/diffs.csv')
     assert len(d) and set(d.columns) >= {'metric'}
+    runinfo = json.loads((outA / 'run_info.json').read_text())
+    assert info['pose_gate'] == {'max_yaw': 1.0, 'marker': 'from the reference run'}
+    assert 'files_changed_since_protocol_tag' in info
+    assert info['thresholds_source'] == 'command line' and info['ref_commit'] == runinfo['commit']
+    assert set(runinfo['labels_sha1']) == {'X'}
     with pytest.raises(SystemExit, match='ref_root'):  # a baseline needs embedder A's manifests
         RC.main([*common, '--logs', str(world / 'logs'), '--out_root', str(tmp_path / 'C'), '--emb_root', str(emb),
                  '--tau', '0.62', '--delta', '0.2', '--rho', '0.8', '--tau_b0', '0.74'])
+    bad = dict(runinfo, labels_sha1={'X': '0' * 40})  # the reference run used other labels: stop at once
+    (tmp_path / 'badref').mkdir()
+    (tmp_path / 'badref' / 'run_info.json').write_text(json.dumps(bad))
+    with pytest.raises(SystemExit, match='labels of this run differ'):
+        RC.main([*common, '--logs', str(world / 'logs'), '--out_root', str(tmp_path / 'E'), '--emb_root', str(emb),
+                 '--ref_root', str(tmp_path / 'badref'), '--tau', '0.62', '--delta', '0.2', '--rho', '0.8',
+                 '--tau_b0', '0.74'])
+    assert not (tmp_path / 'E').exists()
     (emb / 't2' / 'CAM_02__h.npy').unlink()  # an embedder root with a missing clip: stop
     with pytest.raises(SystemExit, match='command failed'):  # make_confirmatory_inputs says which clip
         RC.main([*common, '--logs', str(world / 'logs'), '--out_root', str(tmp_path / 'D'), '--emb_root', str(emb),
                  '--ref_root', str(outA), '--tau', '0.62', '--delta', '0.2', '--rho', '0.8', '--tau_b0', '0.74'])
+
+
+def test_renamed_sessions_are_still_guarded(tmp_path):
+    real = tmp_path / 'real'
+    ses = RC.CLASSES['X'][0]
+    (real / ses).mkdir(parents=True)
+    (real / ses / 'c.csv').write_text('a,b\n1,2\n')
+    logs = tmp_path / 'logs'
+    (logs / 'renamed').mkdir(parents=True)
+    (logs / 'renamed' / 'cam.csv').write_text('a,b\n1,2\n')  # same content under another name
+    (logs / 'other').mkdir()
+    (logs / 'other' / 'cam.csv').write_text('a,b\n1,3\n')
+    (logs / 'link').symlink_to(real / ses, target_is_directory=True)
+    prot = lambda sessions, **kw: RC.protected_classes(['Q'], {'Q': sessions}, logs=logs, real_logs=real, **kw)  # noqa: E731
+    assert prot(['renamed', 'x']) == ['Q']  # same csv sha1
+    assert prot(['link']) == ['Q']  # same folder through a symlink
+    assert prot([ses + '/']) == ['Q'] and prot(['logs/' + ses]) == ['Q']  # name, trailing slash or a path
+    assert prot(['other']) == []  # a different log is not X/Y/Z
+    emb = tmp_path / 'emb'
+    (emb / 'renamed').mkdir(parents=True)
+    (emb / 'renamed' / 'cam.csv').write_text('a,b\n1,2\n')
+    assert RC.protected_classes(['Q'], {'Q': ['renamed']}, logs=tmp_path / 'nowhere', emb_root=emb, real_logs=real) == ['Q']
+
+
+def _locked_repo(tmp_path, baselines=False):
+    """A repo with logs for the sessions of class X, index.csv, camera overrides, labels and lock files."""
+    repo, g = _repo(tmp_path)
+    logs = repo / 'downloads/logs'
+    for s in RC.CLASSES['X']:
+        (logs / s).mkdir(parents=True)
+        for ext in ('csv', 'npy', 'json'):
+            (logs / s / f'c.{ext}').write_text(s + ext)
+    (logs / 'index.csv').write_text('i\n')
+    (repo / 'docs/camera_overrides.csv').write_text('log_dir,camera,camera_serial,basis\n')
+    (repo / 'downloads/labels/X/labels.csv').write_text('l\n')
+    cfg = {'X': list(RC.CLASSES['X'])}
+    args = (cfg, ['X'], logs, logs / 'index.csv', repo / 'downloads/labels', repo / 'docs/camera_overrides.csv')
+    files = RC.lock_inputs(*args)
+    RC.write_locks(repo / RC.LOCK_FILE, files, root=repo)
+    emb = repo / 'downloads/logs_emb/QCFace_ir100'
+    for s in RC.CLASSES['X']:
+        (emb / s).mkdir(parents=True)
+        (emb / s / 'c.npy').write_text('emb' + s)
+    bfiles = RC.lock_inputs(*args, emb_root=emb)
+    if baselines:
+        RC.write_locks(repo / RC.BASELINES_LOCK_FILE, bfiles, root=repo)
+    g('add', 'docs')
+    g('commit', '-qm', 'locks')
+    g('tag', 'confirmatory-protocol-v1')
+    g('tag', 'confirmatory-labels-locked')
+    return repo, g, cfg, files, bfiles
+
+
+def test_lock_writer_covers_every_input_and_guard_checks_them(tmp_path):
+    repo, g, cfg, files, bfiles = _locked_repo(tmp_path)
+    names = {p.name for p in files}
+    assert {'index.csv', 'camera_overrides.csv', 'labels.csv', 'c.npy', 'c.csv', 'c.json'} <= names
+    assert len(files) == 3 + 3 * 3 and len(bfiles) == 3  # inputs + 3 files per session; embedder files only
+    lab = repo / 'downloads/labels'
+    assert len(RC.check_locks(['X'], lab, root=repo, cfg=cfg, needed=files)) == 40
+    with pytest.raises(SystemExit, match='exists: lock files are never overwritten'):
+        RC.write_locks(repo / RC.LOCK_FILE, files, root=repo)
+    # a file the run reads but the lock does not list
+    extra = repo / 'downloads/logs' / RC.CLASSES['X'][0] / 'new.csv'
+    extra.write_text('x')
+    with pytest.raises(SystemExit, match='not in docs/confirmatory_locks.sha1'):
+        RC.check_locks(['X'], lab, root=repo, cfg=cfg, needed=[*files, extra])
+    # sessions or roles that differ from the protocol
+    with pytest.raises(SystemExit, match='not the protocol sessions'):
+        RC.check_locks(['X'], lab, root=repo, cfg={'X': cfg['X'][::-1]}, needed=files)
+    with pytest.raises(SystemExit, match='not the protocol sessions'):
+        RC.check_locks(['X'], lab, root=repo, cfg={'X': cfg['X'][:2]}, needed=files)
+    # a locked log changed after the lock
+    npy = repo / 'downloads/logs' / RC.CLASSES['X'][1] / 'c.npy'
+    npy.write_text('changed')
+    with pytest.raises(SystemExit, match='differ from'):
+        RC.check_locks(['X'], lab, root=repo, cfg=cfg, needed=files)
+    # a missing camera override file is refused
+    with pytest.raises(SystemExit, match='do not exist'):
+        RC.check_locks(['X'], lab, root=repo, cfg=cfg, needed=[repo / 'docs/nope.csv'])
+
+
+def test_baseline_lock_is_a_second_file_and_may_come_later(tmp_path):
+    repo, g, cfg, files, bfiles = _locked_repo(tmp_path)
+    lab = repo / 'downloads/labels'
+    with pytest.raises(SystemExit, match='confirmatory_locks_baselines.sha1 does not exist'):
+        RC.check_locks(['X'], lab, root=repo, cfg=cfg, needed=files, baseline_needed=bfiles)
+    RC.check_locks(['X'], lab, root=repo, cfg=cfg, needed=files)  # embedder A runs need only the first
+    RC.write_locks(repo / RC.BASELINES_LOCK_FILE, bfiles, root=repo)  # written after the first run
+    g('add', 'docs')
+    g('commit', '-qm', 'baseline locks')
+    RC.check_locks(['X'], lab, root=repo, cfg=cfg, needed=files, baseline_needed=bfiles)
+    other = repo / 'downloads/logs_emb/QCFace_ir100' / RC.CLASSES['X'][0] / 'more.npy'
+    other.write_text('x')
+    with pytest.raises(SystemExit, match='embedder files are not in'):
+        RC.check_locks(['X'], lab, root=repo, cfg=cfg, needed=files, baseline_needed=[*bfiles, other])
+    (repo / 'downloads/logs_emb/QCFace_ir100' / RC.CLASSES['X'][0] / 'c.npy').write_text('tampered')
+    with pytest.raises(SystemExit, match='differ from confirmatory_locks_baselines'):
+        RC.check_locks(['X'], lab, root=repo, cfg=cfg, needed=files, baseline_needed=bfiles)
+
+
+def test_write_locks_option_and_missing_session_logs(tmp_path):
+    cfg = {'X': ['s1']}
+    with pytest.raises(SystemExit, match='no log files'):
+        RC.lock_inputs(cfg, ['X'], tmp_path, tmp_path / 'i.csv', tmp_path, tmp_path / 'o.csv')
+    (tmp_path / 's1').mkdir()
+    (tmp_path / 's1' / 'a.csv').write_text('a')
+    (tmp_path / 's1' / 'notes.txt').write_text('not a log')
+    f = RC.lock_inputs(cfg, ['X'], tmp_path, tmp_path / 'i.csv', tmp_path, tmp_path / 'o.csv', emb_root=tmp_path)
+    assert [p.name for p in f] == ['a.csv']
+    assert RC.write_locks(tmp_path / 'l.sha1', f, root=tmp_path) == 1
+    assert (tmp_path / 'l.sha1').read_text().split()[1] == 's1/a.csv' and len((tmp_path / 'l.sha1').read_text().split()[0]) == 40
+    (tmp_path / 'e' / 's1').mkdir(parents=True)
+    (tmp_path / 'e' / 's1' / 'a.npy').write_text('a')
+    c = tmp_path / 'c.json'
+    c.write_text(json.dumps(cfg))
+    with pytest.raises(SystemExit, match='never overwritten'):  # the runner option
+        RC.main(['--classes', 'X', '--classes_json', str(c), '--logs', str(tmp_path), '--emb_root', str(tmp_path / 'e'),
+                 '--write_locks', str(tmp_path / 'l.sha1')])
+
+
+def test_known_embedder_thresholds_must_match_the_recorded_ones():
+    q = dict(emb_root='/x/QCFace_ir100', tau=0.80, delta=0.38, rho=0.6, tau_b0=0.90)
+    a = _args(**q)
+    assert RC.baseline_thresholds(a)['tau'] == 0.8
+    assert a.thr_source.startswith('command line, equal to') and 'baseline_thresholds.md' in a.thr_source
+    with pytest.raises(SystemExit, match='differ from the recorded'):
+        RC.baseline_thresholds(_args(**{**q, 'tau': 0.81}))
+    with pytest.raises(SystemExit, match='differ from the recorded'):
+        RC.baseline_thresholds(_args(**{**q, 'emb_root': '/x/E_adaface_ir101_webface12m'}))  # Q's values for E
+    assert RC.reference_thresholds('E')[RC.THRESHOLD_FILE]['tau_b0'] == 0.82
+    RC.baseline_thresholds(_args(emb_root='/x/other_model', tau=0.5, delta=0.1, rho=0.5, tau_b0=0.5))  # unknown: free
+
+
+def test_emb_root_equal_to_logs_is_refused(tmp_path):
+    c = tmp_path / 'c.json'
+    c.write_text(json.dumps({'X': ['s1']}))
+    with pytest.raises(SystemExit, match='same folder as --logs'):
+        RC.main(['--classes', 'X', '--classes_json', str(c), '--logs', str(tmp_path), '--emb_root', str(tmp_path),
+                 '--ref_root', str(tmp_path), '--tau', '0.5', '--delta', '0.1', '--rho', '0.5', '--tau_b0', '0.6',
+                 '--out_root', str(tmp_path / 'o')])
+
+
+def test_reference_run_info_is_needed_and_labels_must_match(tmp_path):
+    lab = tmp_path / 'labels' / 'X'
+    lab.mkdir(parents=True)
+    (lab / 'labels.csv').write_text('l\n')
+    ref = tmp_path / 'ref'
+    ref.mkdir()
+    with pytest.raises(SystemExit, match='run_info.json'):
+        RC.ref_run_info(ref, tmp_path / 'labels', ['X'])
+    (ref / 'run_info.json').write_text(json.dumps(dict(labels_sha1={'X': 'f' * 40}, pose_gate={'max_yaw': 1.0})))
+    with pytest.raises(SystemExit, match='labels of this run differ'):
+        RC.ref_run_info(ref, tmp_path / 'labels', ['X'])
+    (ref / 'run_info.json').write_text(json.dumps(dict(labels_sha1=RC.labels_sha1(tmp_path / 'labels', ['X']),
+                                                       pose_gate={'max_yaw': 1.0})))
+    assert RC.ref_run_info(ref, tmp_path / 'labels', ['X'])['pose_gate'] == {'max_yaw': 1.0}
+
+
+def test_compare_embedders_exits_when_truth_or_labels_differ(tmp_path):
+    lab = tmp_path / 'labels' / 'X'
+    lab.mkdir(parents=True)
+    (lab / 'labels.csv').write_text('l\n')
+    ref = tmp_path / 'ref'
+    ref.mkdir()
+    (ref / 'run_info.json').write_text(json.dumps(dict(labels_sha1=RC.labels_sha1(tmp_path / 'labels', ['X']))))
+    truth = pd.DataFrame(dict(session=['X|t1', 'X|t1'], identity=['X01', 'X02'], present=[1, 0]))
+    rp = pd.DataFrame(dict(session=['X|t1'], camera='ALL'))
+    for name, df in (('replay_all.csv', rp), ('audit_all.csv', rp), ('truth_all.csv', truth.assign(present=[1, 1]))):
+        df.to_csv(ref / name, index=False)  # same sessions and roster, a different present
+    a = RC.argparse.Namespace(out_root=str(tmp_path / 'o'), logs='l', emb_root='/e/m', landmarks_root=str(ref),
+                              labels_root=str(tmp_path / 'labels'), classes=['X'], dev_session_clusters=False)
+    r = RC.Runner(a)
+    with pytest.raises(SystemExit, match='truth of the two runs differs'):
+        r.compare_embedders(rp, truth, rp)
+    (lab / 'labels.csv').write_text('edited\n')  # the labels of this run are not those of the reference run
+    with pytest.raises(SystemExit, match='labels of this run differ'):
+        r.compare_embedders(rp, truth, rp)
+
+
+def test_files_changed_since_the_protocol_tag(tmp_path):
+    repo, g = _repo(tmp_path)
+    assert RC.changed_since('confirmatory-protocol-v1', root=repo) is None
+    g('tag', 'confirmatory-protocol-v1')
+    (repo / 'README').write_text('changed')
+    (repo / 'new.py').write_text('x')
+    g('add', 'new.py')
+    g('commit', '-qm', 'later')
+    assert RC.changed_since('confirmatory-protocol-v1', root=repo) == ['README', 'new.py']

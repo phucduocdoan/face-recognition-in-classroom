@@ -132,3 +132,13 @@ def test_variants_without_accepted_faces_stay_and_classes_are_pooled():
     p = fr[(fr['class'] == 'ALL') & (fr.tau == 0.62)].set_index('metric')
     assert p.loc['TPIR', 'n_faces'] == 6 + 4 and np.isclose(p.loc['TPIR', 'estimate'], 3 / 10)
     assert len(fr[fr['class'] == 'ALL']) == 8 and len(pr[pr['class'] == 'ALL']) == 4  # two variants x metrics
+
+
+def test_keyed_rows_match_a_scan_and_none_stays_none():
+    df = pd.DataFrame(dict(rule=['B2', 'B4', 'B4', 'FAD'], n_min=[np.nan, 3, 3.0, np.nan], tau=[0.62, 0.62, 0.7, 0.62]))
+    cols = ['rule', 'n_min', 'tau']
+    k = P.Keyed(df, P.norm_columns(df, cols), cols)
+    assert P.norm_columns(df, ['n_min'])['n_min'].tolist() == [None, 3.0, 3.0, None]  # NaN -> None, 3 == 3.0
+    assert list(k.rows(dict(rule='B4', n_min=3, tau=0.62)).index) == [1]
+    assert list(k.rows(dict(rule='B2', n_min=float('nan'), tau=0.62)).index) == [0]
+    assert len(k.rows(dict(rule='B2', n_min=3, tau=0.62))) == 0

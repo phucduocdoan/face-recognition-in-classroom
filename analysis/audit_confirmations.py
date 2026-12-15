@@ -32,7 +32,9 @@ Outputs (--out DIR)
   audit.csv         rows of verdict wrong and unresolved only (strict reading, unresolved = wrong):
                     session, identity and the variant columns above; the input of analysis.stats
                     --audit, which matches on every one of these columns that the replay has.
-  audit_summary.csv counts per group (variant columns and level): confirmations, correct, wrong, unresolved.
+  audit_summary.csv counts per group (variant columns, level, block): confirmations, correct, wrong, unresolved.
+                    block = session (per class and session), class (pooled over the sessions of a class),
+                    all (pooled over classes, class ALL).
                     level is session (strings "<class>|<session>") or camera ("<class>|<session>|<serial>"): the
                     same confirmation is counted at both levels, so levels are never added together.
                     With --truth (truth.csv: session, identity, present) the unresolved and wrong counts are
@@ -217,22 +219,37 @@ def with_presence(full, truth):
 
 
 def summarize(full, truth=None):
-    """Counts per variant and level (session and camera rows are never mixed)."""
-    keys = [*variant_columns(full), 'level']
+    """Counts per variant and level (session and camera rows are never mixed), in three blocks (column
+    block): "session" = per class and session (protocol 12.1), "class" = pooled over the sessions of a
+    class, "all" = pooled over classes too (class column ALL). Without a class column only "session"
+    and "all"."""
+    base = [*variant_columns(full), 'level']
     extra = ('unresolved_present', 'unresolved_absent', 'wrong_present', 'wrong_absent') if truth is not None else ()
+    cols = [*base, 'block', 'session', 'confirmations', *VERDICTS[::-1], *extra]
     if full.empty:
-        return pd.DataFrame(columns=[*keys, 'confirmations', *VERDICTS[::-1], *extra])
+        return pd.DataFrame(columns=cols)
     if truth is not None:
         full = with_presence(full, truth)
-    g = full.groupby(keys, dropna=False)
-    s = g.size().rename('confirmations').to_frame()
-    for v in ('correct', 'wrong', 'unresolved'):
-        s[v] = g['verdict'].apply(lambda x, v=v: int((x == v).sum()))
-    if truth is not None:
-        for v in ('unresolved', 'wrong'):
-            for name, flag in (('present', 1), ('absent', 0)):
-                s[f'{v}_{name}'] = g.apply(lambda x, v=v, flag=flag: int(((x.verdict == v) & (x.present == flag)).sum()))
-    return s.reset_index()
+    has_class = 'class' in base
+
+    def count(df, keys):
+        g = df.groupby(keys, dropna=False)
+        s = g.size().rename('confirmations').to_frame()
+        for v in ('correct', 'wrong', 'unresolved'):
+            s[v] = g['verdict'].apply(lambda x, v=v: int((x == v).sum()))
+        if truth is not None:
+            for v in ('unresolved', 'wrong'):
+                for name, flag in (('present', 1), ('absent', 0)):
+                    s[f'{v}_{name}'] = g.apply(
+                        lambda x, v=v, flag=flag: int(((x.verdict == v) & (x.present == flag)).sum()))
+        return s.reset_index()
+
+    parts = [count(full, [*base, 'session']).assign(block='session')]
+    if has_class:
+        parts.append(count(full, base).assign(block='class', session=''))
+    pooled = [c for c in base if c != 'class']
+    parts.append(count(full, pooled).assign(block='all', session='', **({'class': 'ALL'} if has_class else {})))
+    return pd.concat(parts, ignore_index=True)[cols]
 
 
 def main(argv=None):

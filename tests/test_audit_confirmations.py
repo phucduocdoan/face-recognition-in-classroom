@@ -125,11 +125,15 @@ def test_summary_by_level_and_unresolved_present_absent(tmp_path):
                           for i, p in (('P01', 1), ('P02', 1), ('P04', 1), ('P05', 0))])
     full = A.audit(a, LAB)
     assert set(full.level) == {'session', 'camera'} and (full.level == 'camera').sum() == 4
-    s = A.summarize(full).set_index('level')  # session and camera rows are not added together
-    assert s.confirmations.to_dict() == {'camera': 4, 'session': 4} and len(s) == 2
-    s = A.summarize(full, truth).set_index('level')
-    assert (s.unresolved_present == 1).all() and (s.unresolved_absent == 1).all() and (s.unresolved == 2).all()
-    assert (s.wrong_present == 1).all() and (s.wrong_absent == 0).all()
+    s = A.summarize(full)
+    ses = s[s.block == 'session']  # per session string; the pooled block comes next
+    assert set(ses.level) == {'session', 'camera'} and (ses.confirmations == 4).all()
+    allb = s[s.block == 'all'].set_index('level')  # session and camera rows are not added together
+    assert allb.confirmations.to_dict() == {'camera': 4, 'session': 4} and len(allb) == 2
+    s = A.summarize(full, truth)
+    allb = s[s.block == 'all'].set_index('level')
+    assert (allb.unresolved_present == 1).all() and (allb.unresolved_absent == 1).all() and (allb.unresolved == 2).all()
+    assert (allb.wrong_present == 1).all() and (allb.wrong_absent == 0).all()
     with pytest.raises(ValueError, match='no truth row'):
         A.summarize(full, truth[truth.identity != 'P04'])
     a.to_csv(tmp_path / 'acc.csv', index=False)
@@ -139,7 +143,8 @@ def test_summary_by_level_and_unresolved_present_absent(tmp_path):
     A.main(['--accepted', str(tmp_path / 'acc.csv'), '--labels', str(tmp_path / 'labels.csv'),
             '--truth', str(tmp_path / 'truth.csv'), '--out', str(tmp_path / 'o')])
     out = pd.read_csv(tmp_path / 'o' / 'audit_summary.csv')
-    assert list(out.level) == ['camera', 'session'] and out.unresolved_absent.tolist() == [1, 1]
+    assert set(out.block) == {'session', 'all'} and (out.unresolved_absent == 1).all()
+    assert sorted(out[out.block == 'session'].session) == ['X|d1', 'X|d1|SER1']
     assert 'level' not in pd.read_csv(tmp_path / 'o' / 'audit.csv')  # the stats input keeps its variant columns
 
 
@@ -150,3 +155,17 @@ def test_no_confirmations_writes_empty_files(tmp_path):
         tmp_path / 'labels.csv', index=False)
     A.main(['--accepted', str(tmp_path / 'acc.csv'), '--labels', str(tmp_path / 'labels.csv'), '--out', str(tmp_path / 'o')])
     assert len(pd.read_csv(tmp_path / 'o' / 'audit.csv')) == 0
+
+
+def test_summary_per_class_and_session_and_pooled():
+    rows = [(1, 1, 1.0, 'P01'), (3, 1, 1.0, 'P02')]
+    a = pd.concat([acc(rows).assign(session=s, **{'class': c})
+                   for c, s in (('X', 'X|d1'), ('X', 'X|d2'), ('Y', 'Y|d1'))], ignore_index=True)
+    lab = dict(LAB)
+    lab.update({('d2', 'c1', 1): ('empty', 'P01'), ('d2', 'c1', 2): ('empty', 'P02')})
+    s = A.summarize(A.audit(a, lab))
+    assert sorted(s[(s.block == 'session')].session) == ['X|d1', 'X|d2', 'Y|d1']
+    cl = s[s.block == 'class'].set_index('class')
+    assert cl.loc['X', 'confirmations'] == 4 and cl.loc['Y', 'confirmations'] == 2  # sessions of a class added
+    tot = s[s.block == 'all']
+    assert list(tot['class']) == ['ALL'] and tot.confirmations.iloc[0] == 6  # classes added
