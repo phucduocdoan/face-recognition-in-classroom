@@ -11,8 +11,10 @@ from analysis.replay import (
     face_stats,
     main,
     param_points,
+    prototype_gallery,
     replay,
 )
+from core.confirmation import Observation
 from core.decision import UNKNOWN, decide
 
 K = 5
@@ -139,6 +141,57 @@ def test_grid_dedups_unused_params():
     assert sum(r == "B0" for r, _ in pts) == 2 and sum(r == "B2" for r, _ in pts) == 8
 
 
+FAD = dict(top_k=K, tau=[0.5], hits=[3], sample_interval=[0.0])
+
+
+def _fad(world, **kw):
+    grid = {**FAD, **{k: [v] for k, v in kw.items()}}
+    df = replay(world["gallery"], entries(world), param_points(["FAD"], grid))
+    return df[(df.session == "s1") & (df.camera == "ALL")].iloc[0]
+
+
+def test_fad_confirms_enrolled_after_hits_on_one_track(world):
+    from analysis.replay import confirm_by_track_hits
+
+    r = _fad(world, top_k=K)
+    assert set(r.confirmed_ids.split(";")) == {"P0", "P1"}
+    # no unenrolled person is confirmed, even with the loosest rule on a negative session
+    df = replay(world["gallery"], entries(world), param_points(["FAD"], {**FAD, "top_k": [K]}))
+    assert df[(df.session == "neg") & (df.camera == "ALL")].iloc[0].false_attendance == 0
+    # hand-made observations: hits must come from one track, unknowns and untracked never count
+    o = lambda t, cam, tr, lab: Observation(t, cam, tr, lab)
+    obs = [o(1, "a", 1, "X"), o(2, "a", 2, "X"), o(3, "b", 1, "X"), o(4, "a", 1, "X"),
+           o(5, "a", 1, "unknown"), o(6, "a", -1, "X"), o(7, "a", 1, "X")]
+    assert confirm_by_track_hits(obs, 3) == {"X": 7}  # a:1 hit at t=1, 4, 7
+    assert confirm_by_track_hits(obs, 4) == {}
+    assert confirm_by_track_hits(obs, 1) == {"X": 1}
+
+
+def test_fad_hits_and_sample_interval(world):
+    n = lambda **kw: int(_fad(world, top_k=K, **kw).confirmed)
+    assert n(hits=1) == 2 and n(hits=10**6) == 0
+    t3, t1 = _fad(world, top_k=K, hits=3).ttc_median, _fad(world, top_k=K, hits=1).ttc_median
+    assert t3 >= t1
+    # one frame per 10**6 s keeps a single logged frame, so 3 hits on one track is impossible
+    assert n(sample_interval=1e6) == 0
+    assert _fad(world, top_k=K, sample_interval=1e6).accepted_faces < _fad(world, top_k=K).accepted_faces
+
+
+def test_fad_equals_b0_acceptance_and_leaves_b_rules_alone(world):
+    pts = param_points(["B0", "FAD"], dict(top_k=[K], tau=[0.5], hits=[1], sample_interval=[0.0],
+                                           delta=[0.3], rho=[0.9]))
+    df = replay(world["gallery"], entries(world), pts)
+    s = df[(df.session == "s1") & (df.camera == "ALL")].set_index("rule")
+    assert s.loc["FAD", "accepted_faces"] == s.loc["B0", "accepted_faces"]
+    assert s.loc["FAD", "confirmed_ids"] == s.loc["B0", "confirmed_ids"]
+    assert np.isnan(s.loc["B0", "hits"]) and s.loc["FAD", "hits"] == 1
+
+
+def test_prototype_gallery_one_vector_per_identity(world):
+    proto = prototype_gallery(world["gallery"])
+    assert proto.index.ntotal == 4 and sorted(proto.labels) == ["P0", "P1", "P2", "P3"]
+
+
 def test_unaligned_faces_dropped(world):
     lg = LogData(world["gallery"], world["tmp"] / "a", "cam_a")
     raw = pd.read_csv(world["tmp"] / "a" / "cam_a.csv")
@@ -146,6 +199,27 @@ def test_unaligned_faces_dropped(world):
     assert len(
         LogData(world["gallery"], world["tmp"] / "a", "cam_a", keep_unaligned=True).faces
     ) == len(raw)
+
+
+def test_cli_fad_with_prototypes(world, tmp_path):
+    import faiss, pickle
+
+    g = world["gallery"]
+    faiss.write_index(g.index, str(tmp_path / "g.index"))
+    with open(tmp_path / "g.pkl", "wb") as f:
+        pickle.dump(list(g.labels), f)
+    pd.DataFrame([dict(log_dir=world["tmp"] / "a", camera="cam_a", session="s1")]).to_csv(
+        tmp_path / "i.csv", index=False
+    )
+    base = ["--mapping", str(tmp_path / "i.csv"), "--index", str(tmp_path / "g.index"),
+            "--labels", str(tmp_path / "g.pkl"), "--rule", "FAD", "--tau", "0.5",
+            "--hits", "2", "--sample_interval", "0", "--top_k", str(K)]
+    main(base + ["--fad_prototypes", "--out", str(tmp_path / "p.csv")])
+    df = pd.read_csv(tmp_path / "p.csv")
+    assert set(df.rule) == {"FAD"} and df.hits.eq(2).all() and df.sample_interval.eq(0).all()
+    assert set(df[df.camera == "ALL"].confirmed_ids.iloc[0].split(";")) == {"P0", "P1"}
+    with pytest.raises(SystemExit):
+        main(base[:-0 or None] + ["--rule", "B0,FAD", "--fad_prototypes", "--out", str(tmp_path / "x.csv")])
 
 
 def test_cli_with_mapping_and_files(world, tmp_path):
@@ -191,3 +265,44 @@ def test_cli_with_mapping_and_files(world, tmp_path):
     df = pd.read_csv(out)
     assert set(df.rule) == {"B0", "B2"} and len(df.session.unique()) == 2
     assert len(df[df.camera == "ALL"]) == 2 * 2 * 2
+
+
+def test_fad_sampling_instants_nearest_logged_frame():
+    from types import SimpleNamespace
+    from analysis.replay import sampled_mask
+
+    # logged frames every 0.2 s from 0.1 to 2.9, except 1.5 and 1.7 (no face logged there)
+    ft = np.array([x for x in np.arange(0.1, 3.0, 0.2).round(6) if x not in (1.5, 1.7)])
+    # two faces per frame; the first face of the frame at 1.9 is dropped as unaligned (not in clip_time)
+    ct = np.repeat(ft, 2)
+    keep = ~((ct == 1.9) & (np.arange(len(ct)) % 2 == 0))
+    lg = SimpleNamespace(frame_times=ft, clip_time=ct[keep], time=ct[keep] + 100.0, interval=0.2)
+    m = sampled_mask(lg, 1.0)
+    # instants 0, 1, 2, 3: nearest frames 0.1, 0.9 (tie with 1.1: the earlier), 1.9 (tie with 2.1), 2.9
+    assert sorted(set(lg.clip_time[m])) == [0.1, 0.9, 1.9, 2.9]
+    assert m.sum() == 2 + 2 + 1 + 2  # all faces of a sampled frame
+    # the instant 1.6 falls in the gap (nearest frames 0.3 s away) and 3.2 is past the end: no faces
+    assert sorted(set(lg.clip_time[sampled_mask(lg, 1.6)])) == [0.1]
+    assert sampled_mask(lg, 0).all()
+    # an instant never reuses the last frame once the clip is over
+    assert sampled_mask(lg, 1.0).sum() == m.sum()
+
+
+def test_fad_sampling_clock_is_the_clip_clock_not_the_session_clock(world):
+    lg0 = LogData(world["gallery"], world["tmp"] / "a", "cam_a", offset=0.0)
+    lg1 = LogData(world["gallery"], world["tmp"] / "a", "cam_a", offset=1234.5)
+    from analysis.replay import sampled_mask
+    assert (sampled_mask(lg0, 5.0) == sampled_mask(lg1, 5.0)).all()
+
+
+def test_accepted_dump_separates_fad_variants(world):
+    pts = param_points(["B0", "FAD"], dict(top_k=[K], tau=[0.5], hits=[2, 3], sample_interval=[0.0, 5.0]))
+    acc = []
+    replay(world["gallery"], entries(world), pts, accepted_out=acc)
+    t = pd.concat(acc, ignore_index=True)
+    fad = t[t.rule == "FAD"]
+    assert set(zip(fad.hits, fad.sample_interval, fad.fad_prototypes)) == {(2, 0, 0), (2, 5, 0), (3, 0, 0), (3, 5, 0)}
+    assert t[t.rule == "B0"][["hits", "sample_interval", "fad_prototypes"]].isna().all().all()
+    acc = []
+    replay(prototype_gallery(world["gallery"]), entries(world), pts[-1:], accepted_out=acc)
+    assert (pd.concat(acc).fad_prototypes == 1).all()

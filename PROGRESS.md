@@ -17,7 +17,12 @@ Revise and extend the IJIES paper (strategy A, see DECISIONS.md) using all downl
 
 ## Now
 
+- OVERNIGHT RUN (user, 2026-12-15 12:10): implement the confirmatory protocol TODOs, rerun clustering/recurrence after the queue, negative benchmark + quality + pairs, embedder re-embeds; commit locally per batch, no push. Backlog: docs/backlog.md. Brief: docs/overnight_brief.md. Batch A running: L1 (stats --cluster_by identity, recurrence, audit, cluster_agree), L2 (build_track_gallery, make_confirmatory_inputs, run_confirmatory, track_cluster test min_faces 5), S18 (QCFace preprocessing). Batch B after the queue: recurrence on new sessions, re-cluster X/Y/Z, negative benchmark + quality + pairs, then GPU re-embeds one at a time.
+
 - Extraction queue running in background (scripts/run_extract.py, 208 clips, ~12 h est. from 15:55 on 2026-12-14; class_1 15/07 evening first, then 16/06, then others). Monitor: `tail -f downloads/logs/run_extract.out`, downloads/logs/run_log.csv, downloads/logs/index.csv. Resume: rerun `.venv/bin/python scripts/run_extract.py` (skips clips with .json). Roll-call clips included (flag --skip_roll_call exists). 2026-12-15: queue died at 08:11 after 170/208 (session ended, no error); resumed 10:46, ~3 h left.
+
+- Agents running (2026-12-15): S17 Fadhilla track-confirm baseline in analysis/replay; S18 QCFace preprocessing check (CPU).
+- Waiting on user: names per row in downloads/results/gallery_source/inspect_id30_id18.jpg.
 
 ## Next
 
@@ -32,20 +37,14 @@ Scope (user, 2026-12-15): >1 month, full plan. Decisions in DECISIONS.md "Paper 
 
 ## Done (since last commit)
 
-- S15: analysis/track_cluster.py + tools/label_clusters/{server.py,index.html} + tests/test_track_cluster.py. Run on partial logs: X 1994 good tracks → 108 clusters (63 span ≥2 sessions), Y 2025 → 134 (49), Z 2544 → 110 (57). Page fixed for speed: 10 clusters/page with prev/next, lazy images, images cached (max-age 1 day); headless Chromium screenshot shows thumbnails load (X c000 = one person across 3 sessions).
-- Fixed analysis/logio.list_logs: with_suffix broke on dotted camera names, so replay --logs, quality and pairs found 0 real logs; now 171. tests/test_logio.py; `pytest tests` → 116 passed.
+(committed bb886e1)
 
-- S14: scripts/reconstruct_gallery.py (stages gallery/tracks/check/all) + tests/test_reconstruct_gallery.py; analysis/replay.py --dump_accepted. Reproduces gallery_src07 byte-identical (10,513 vectors, 16 IDs). Track labels from crops (paper rule) → identity_correct_summary.csv: confirmed/present T07 16/16, T06 12 confirmed (11 present ones + ID 30 not present; 2 present missed), T02 5/6, calib 16 (ID 18 not present). No confirmation's first accepted face is on a track labelled as another ID. `pytest tests` → 115 passed.
-
-- Paper gallery reconstructed without the lost list: each crop matched to its source clip by frame number + max cosine vs that clip's log (downloads/results/gallery_source/crop_source.csv; 86k of 110k crops at cos>0.7). Gallery = crops (cos>0.7) from the paper's 11 gallery clips (CAM07 184848..194510, CAM06 185410+191005, CAM03 185719; 44.5 min, matches Table 2), clean_gallery v src07: 11,784 before step 4 / 10,528 after (paper 11,711 / 10,629); ID 37 (15 kept, latecomer, not enrolled) dropped → gallery_src07.faiss 10,513 vectors, 16 IDs, per-ID 187..979 median ~676 (paper 193..965, median 672). Replay paper_b2 per split (mapping_split.csv): calib 16, T07 (200028+200529) 16, T06 12, T02 5; paper 16/11/5. Identity correctness not checked yet.
-
-- S13 scripts/reembed.py + tests/test_reembed.py: re-embeds logged boxes (sequential grab/retrieve, same aligner) into downloads/logs_emb/<tag>/ mirroring downloads/logs; embedders A–I, Q (QCFace); E/F/G converted to ONNX (*_rgb255.onnx, ORT vs torch ≤1.1e-5). Evidence: pytest → 93 passed; buffalo_l re-embed vs original on CAM_07__184848.927: median cos 1.0000, 88% > 0.999 (rest = 0.1-px box rounding). 5-s-clip AUCs 0.90–0.95 (too small to rank). GPU estimate ~1–2 h per embedder for all logs (unmeasured). AdaFace channel order still unverified.
-
-- Sanity replay 15/07 evening, preset paper_b2, gallery class_1_all → downloads/results/sanity_1507/b2.csv (mapping.csv adds offset_sec from clip start, negative=False). Test clips: T07 CAM_07__200028 confirms 16 IDs (paper: 16 present), T06 CAM_06__192643 12 (12 present), T02 CAM_02__185944 6 (7 present). NOT a valid result: class_1_all holds crops from every evening clip, test clips included (leakage); it only shows the pipeline runs end to end.
+- S16: docs/confirmatory_protocol.md draft (18 sections, 10 open questions in §18, 11 TODO scripts incl. student-cluster bootstrap in analysis/stats.py) + tests/test_confirmatory_protocol.py (doc vs code consistency); `pytest tests` → 125 passed. Not frozen: needs user answers + TODO scripts first.
+- S17: FAD rule (Fadhilla et al. 2026, Sistemasi 15(9), doi 10.32520/stmsi.v15i9.6918) in analysis/replay.py (--rule FAD --hits --sample_interval --fad_prototypes), notes/fadhilla_method.md, 5 tests; `pytest tests` → 121 passed. Synthetic only. Open for user: FAD tau (rec. 0.62), interval 5 s + 0 sensitivity, hits 3 (+2), prototypes vs full gallery (both), our tracker as approximation.
 
 ## Unverified
 
 - Some manifest "decodable" clips are truncated (e.g. a 10/07 FY3407255 clip: 284 s listed, ~76 s decodes) — logs for such clips will be short.
 
-- That no class_1 student appears in other sessions (inferred from appearance).
+- That no class_1 student appears in other sessions: recurrence check (good tracks, cos>0.55) gives ≤27% vs 71–92% for real recurring classes; 17/07 evening, 18/07, 25/07 not checked yet.
 - yolo-face BibTeX in SOURCES.md (author name guessed).

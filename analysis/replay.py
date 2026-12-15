@@ -7,6 +7,10 @@ faces become observations for the confirmation functions in core.confirmation:
   B2  + top-K vote rho, first accepted face confirms          (n_min = 1, min_gap = 0)
   B3  B2 decision, labels carried along tracks, confirmed at d_min seconds on screen
   B4  B2 decision, n_min accepted faces at least min_gap seconds apart
+  FAD track confirmation of Fadhilla et al. (2026, notes/fadhilla_method.md): top-1 cosine >= tau
+      (no margin, no vote) on frames sampled every sample_interval seconds; a student is present
+      when the same identity is matched at least `hits` times on one track (counts are per
+      track, never pooled across tracks or cameras)
 The search runs once per (log, K); acceptance is a vectorized comparison on the cached
 (candidate, score, second_score, vote_ratio) that decide() returns, so grids are cheap.
 Confirmation is per session: the union of the cameras of that session (log time + offset_sec).
@@ -30,7 +34,7 @@ from config.settings import PRESETS
 from core.confirmation import Observation, confirm_by_recognitions, confirm_by_track_time
 from core.decision import UNKNOWN, decide
 
-RULES = ("B0", "B1", "B2", "B3", "B4")
+RULES = ("B0", "B1", "B2", "B3", "B4", "FAD")
 # Parameters that matter for each rule; the others are blanked so grids do not repeat points.
 RULE_PARAMS = {
     "B0": ("top_k", "tau"),
@@ -38,8 +42,9 @@ RULE_PARAMS = {
     "B2": ("top_k", "tau", "delta", "rho"),
     "B3": ("top_k", "tau", "delta", "rho", "d_min"),
     "B4": ("top_k", "tau", "delta", "rho", "n_min", "min_gap"),
+    "FAD": ("top_k", "tau", "hits", "sample_interval"),
 }
-PARAM_NAMES = ("top_k", "tau", "delta", "rho", "d_min", "n_min", "min_gap")
+PARAM_NAMES = ("top_k", "tau", "delta", "rho", "d_min", "n_min", "min_gap", "hits", "sample_interval")
 
 
 class Gallery:
@@ -49,6 +54,7 @@ class Gallery:
         if index.ntotal != len(labels):
             raise ValueError(f"{index.ntotal} vectors but {len(labels)} labels")
         self.index, self.labels = index, np.asarray([str(x) for x in labels], dtype=object)
+        self.prototypes = False  # True for prototype_gallery (FAD variant)
 
     @classmethod
     def from_files(cls, index_path, labels_path):
@@ -75,6 +81,16 @@ class Gallery:
         if not scores:
             return np.empty((0, k), np.float32), np.empty((0, k), object)
         return np.concatenate(scores), np.concatenate(labels)
+
+
+def prototype_gallery(gallery):
+    """One L2-normalised mean embedding per identity (Fadhilla et al. match against prototypes)."""
+    vecs = gallery.index.reconstruct_n(0, gallery.index.ntotal)
+    labs = sorted(set(gallery.labels))
+    protos = np.stack([vecs[gallery.labels == lab].mean(axis=0) for lab in labs])
+    g = Gallery.from_arrays(protos, labs)
+    g.prototypes = True
+    return g
 
 
 def face_stats(gallery, embeddings, k):
@@ -112,7 +128,7 @@ def accepted_mask(stats, tau, delta, rho):
 def norm_params(rule, p):
     """Effective decision parameters of a rule (B0: delta = rho = 0, B1: rho = 0)."""
     tau, delta, rho = p["tau"], p["delta"], p["rho"]
-    if rule == "B0":
+    if rule in ("B0", "FAD"):  # FAD accepts on the top-1 cosine only
         delta, rho = 0.0, 0.0
     elif rule == "B1":
         rho = 0.0
@@ -125,12 +141,16 @@ class LogData:
     def __init__(self, gallery, log_dir, camera, offset=0.0, keep_unaligned=False):
         faces, emb, meta = load_log(log_dir, camera)
         self.camera = camera
+        self.offset = float(offset)
         self.n_total = len(faces)
+        # every logged frame (also those whose faces are all unaligned), clip clock without offset
+        self.frame_times = np.unique(faces["time_sec"].to_numpy(float))
         keep = np.ones(len(faces), bool) if keep_unaligned else faces["aligned"].to_numpy() == 1
         self.faces = faces[keep].reset_index(drop=True)
         self.rows = np.flatnonzero(keep)  # row numbers in the camera's csv/npy
         self.emb = emb[keep]
-        self.time = self.faces["time_sec"].to_numpy(float) + offset
+        self.clip_time = self.faces["time_sec"].to_numpy(float)
+        self.time = self.clip_time + offset
         self.track = self.faces["track_id"].to_numpy(int)
         fps = float(meta.get("video_fps") or 25.0)
         self.interval = float(meta.get("frame_skip_recognition", 5)) / fps
@@ -142,6 +162,27 @@ class LogData:
         return self._stats[k]
 
 
+def sampled_mask(lg, interval):
+    """Faces of the frames Fadhilla et al. would process: one frame at each instant 0, interval,
+    2*interval ... of the clip clock (log time_sec, offset not added). For each instant the logged
+    frame nearest to it (earlier one on a tie) is taken, with all its faces; frames are chosen among
+    all logged frames, before unaligned faces are dropped, so a frame whose faces are all unaligned
+    is sampled and matches nothing. An instant whose nearest logged frame is more than half a
+    recognition interval away had no face logged and gives nothing. interval <= 0 keeps all faces."""
+    if not interval or interval <= 0:
+        return np.ones(len(lg.time), bool)
+    ft = lg.frame_times
+    if not len(ft):
+        return np.zeros(len(lg.time), bool)
+    inst = np.arange(0.0, ft[-1] + interval, interval)
+    hi = np.clip(np.searchsorted(ft, inst), 0, len(ft) - 1)
+    lo = np.clip(hi - 1, 0, len(ft) - 1)
+    near = np.where(np.abs(ft[lo] - inst) <= np.abs(ft[hi] - inst), lo, hi)
+    tol = lg.interval / 2 + 1e-6
+    chosen = np.unique(ft[near[np.abs(ft[near] - inst) <= tol]])
+    return np.isin(lg.clip_time, chosen)
+
+
 def observations(logs, rule, p):
     """Observations of the given logs for one rule; B3 keeps rejected faces (label UNKNOWN)."""
     out, acc_total, labels = [], 0, set()
@@ -149,6 +190,8 @@ def observations(logs, rule, p):
         st = lg.stats(int(p["top_k"]))
         tau, delta, rho = norm_params(rule, p)
         mask = accepted_mask(st, tau, delta, rho)
+        if rule == "FAD":
+            mask = mask & sampled_mask(lg, float(p["sample_interval"]))
         acc_total += int(mask.sum())
         labels.update(st["cand"][mask])
         take = np.ones(len(mask), bool) if rule == "B3" else mask
@@ -168,13 +211,17 @@ def accepted_faces(lg, session, rule, p):
     """The faces a rule accepts in one log: one row per face with its candidate identity.
 
     Columns: session, camera, row (csv row), frame, track_id, time (log time + offset), label,
-    score, second_score, vote_ratio, rule, top_k, tau, delta, rho. Used to trace a confirmation
-    back to the faces (and tracks) that caused it.
+    score, second_score, vote_ratio, rule, top_k, tau, delta, rho, hits, sample_interval,
+    fad_prototypes (the last three only for rule FAD, NaN otherwise, so that FAD variants stay
+    apart). Used to trace a confirmation back to the faces (and tracks) that caused it.
     """
     st = lg.stats(int(p["top_k"]))
     tau, delta, rho = norm_params(rule, p)
     m = accepted_mask(st, tau, delta, rho)
+    if rule == "FAD":
+        m = m & sampled_mask(lg, float(p["sample_interval"]))
     f = lg.faces[m]
+    fad = rule == "FAD"
     return pd.DataFrame(
         dict(
             session=session,
@@ -192,8 +239,29 @@ def accepted_faces(lg, session, rule, p):
             tau=tau,
             delta=delta,
             rho=rho,
+            hits=float(p["hits"]) if fad else np.nan,
+            sample_interval=float(p["sample_interval"]) if fad else np.nan,
+            fad_prototypes=float(bool(getattr(lg.gallery, "prototypes", False))) if fad else np.nan,
         )
     )
+
+
+def confirm_by_track_hits(observations, hits):
+    """Present students and the time of the hit that confirmed them (Fadhilla et al.).
+
+    A student is confirmed when one track has `hits` accepted matches of that identity (not
+    necessarily consecutive). Counts are kept per (camera, track, identity), so matches on
+    different tracks or cameras never add up. Untracked faces (track_id < 0) cannot confirm.
+    """
+    counts, out = {}, {}
+    for o in sorted(observations, key=lambda o: o.time):
+        if o.label == UNKNOWN or o.track_id < 0 or o.label in out:
+            continue
+        key = (o.camera, o.track_id, o.label)
+        counts[key] = counts.get(key, 0) + 1
+        if counts[key] >= hits:
+            out[o.label] = o.time
+    return out
 
 
 def confirm(rule, obs, p, interval):
@@ -203,6 +271,8 @@ def confirm(rule, obs, p, interval):
         return confirm_by_recognitions(obs, 1, 0.0)
     if rule == "B4":
         return confirm_by_recognitions(obs, int(p["n_min"]), float(p["min_gap"]))
+    if rule == "FAD":
+        return confirm_by_track_hits(obs, int(p["hits"]))
     on_screen = confirm_by_track_time(obs, float(p["d_min"]), interval)
     return {lab: _b3_confirm_time(obs, lab, float(p["d_min"]), interval) for lab in on_screen}
 
@@ -347,9 +417,15 @@ def main(argv=None):
     ap.add_argument("--index", required=True)
     ap.add_argument("--labels", required=True)
     ap.add_argument("--preset", choices=sorted(PRESETS), help="default paper_b2 if no rule/tau")
-    ap.add_argument("--rule", help="comma list of B0..B4")
-    for name in ("tau", "delta", "rho", "top_k", "d_min", "n_min", "min_gap"):
+    ap.add_argument("--rule", help="comma list of B0..B4, FAD")
+    for name in ("tau", "delta", "rho", "top_k", "d_min", "n_min", "min_gap", "hits", "sample_interval"):
         ap.add_argument(f"--{name}", help="value or comma list (grid)")
+    ap.add_argument(
+        "--fad_prototypes",
+        action="store_true",
+        help="FAD only: match against one mean embedding per identity (the paper's prototypes) "
+        "instead of every gallery vector; B0..B4 are unaffected",
+    )
     ap.add_argument(
         "--negative",
         action="store_true",
@@ -379,6 +455,8 @@ def main(argv=None):
         "d_min": [1.0],
         "n_min": [1],
         "min_gap": [0.0],
+        "hits": [3],  # FAD: paper value (confirm hits)
+        "sample_interval": [5.0],  # FAD: paper value (seconds; 0 = every logged frame)
     }
     grid.update({k: [v] for k, v in base.items() if k != "rule"})
     rules = [base["rule"]]
@@ -387,9 +465,13 @@ def main(argv=None):
     for name in PARAM_NAMES:
         v = getattr(a, name)
         if v is not None:
-            grid[name] = _floats(v, int if name in ("top_k", "n_min") else float)
+            grid[name] = _floats(v, int if name in ("top_k", "n_min", "hits") else float)
     entries = read_entries(a.logs, a.mapping, a.negative)
     gallery = Gallery.from_files(a.index, a.labels)
+    if a.fad_prototypes:
+        if rules != ["FAD"]:
+            ap.error("--fad_prototypes needs --rule FAD alone (B0..B4 use every gallery vector)")
+        gallery = prototype_gallery(gallery)
     acc = [] if a.dump_accepted else None
     df = replay(gallery, entries, param_points(rules, grid), a.keep_unaligned, a.interval, acc)
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)

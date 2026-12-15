@@ -139,6 +139,16 @@ def test_output_layout_mirrors_logs_root(tmp_path):
     assert out == tmp_path / "emb" / "a" / "b"
 
 
+def test_select_jobs_by_session():
+    idx = pd.DataFrame({"log_dir": ["d/logs/s1", "d/logs/s1", "d/logs/s2", "d/logs/s3"],
+                        "class_label": ["X", "X", "X", "Y"], "camera": list("abcd")})
+    assert list(reembed.select_jobs(idx, ["s1", "s3"]).camera) == ["a", "b", "d"]
+    assert list(reembed.select_jobs(idx, ["s1", "s2"], "X").camera) == ["a", "b", "c"]
+    assert len(reembed.select_jobs(idx)) == 4
+    with pytest.raises(SystemExit):
+        reembed.select_jobs(idx, ["nope"])
+
+
 def test_resolve_embedder(tmp_path):
     onnx = tmp_path / "m.onnx"
     onnx.write_bytes(b"x")

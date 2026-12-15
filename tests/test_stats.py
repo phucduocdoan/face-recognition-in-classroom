@@ -168,3 +168,80 @@ def test_cli_end_to_end_deterministic(tmp_path):
         assert (outs[0] / f).exists()
     for f in ("metrics.csv", "diffs.csv", "coverage.csv"):
         assert (outs[0] / f).read_text() == (outs[1] / f).read_text()
+
+
+def test_cluster_by_identity_same_estimates_students_are_clusters():
+    # students a..d are in two sessions each; a negative session adds one session-level cluster
+    tr = {"s1": (["X01", "X02", "X03"], ["X04"]), "s2": (["X02", "X03", "X04"], ["X01"]), "n": ([], [])}
+    sess = {
+        "s1": ({"X01": 1.0, "X02": 2.0, "X04": 3.0}, False, 0, 0),  # d is absent in s1: false attendance
+        "s2": ({"X02": 1.0, "X03": 2.0}, False, 0, 0),
+        "n": ({}, True, 500, 2),
+    }
+    audit = pd.DataFrame([dict(session="s2", identity="X03")])
+    kw = dict(audit=audit, n_boot=200, seed=3)
+    by_s = stats.analyze(replay_rows("B2", sess), truth_rows(tr), [("B2", {})], **kw)
+    by_i = stats.analyze(replay_rows("B2", sess), truth_rows(tr), [("B2", {})],
+                         cluster_by="identity", **kw)  # fmt: skip
+    ms = by_s["metrics"].set_index("metric")
+    mi = by_i["metrics"].set_index("metric")
+    assert (ms["n_clusters"] == 3).all() and (mi["n_clusters"] == 5).all()  # 4 students + "n"
+    for m in ("recall_roster", "recall_id", "precision_id", "f1_id", "fpir"):
+        assert mi.loc[m, "estimate"] == pytest.approx(ms.loc[m, "estimate"])
+    assert mi.loc["recall_id", "estimate"] == pytest.approx(3 / 6)  # b, a, b right; c wrong; c, d missed
+    z = by_i["zero_events"].set_index("category")
+    assert z.loc["known_absent", "n_events"] == 1 and z.loc["wrong_identity", "n_events"] == 1
+    assert z.loc["known_absent", "n_clusters"] == 2  # students a and d were ever known absent
+    cov = by_i["coverage"]
+    assert cov["n_present"].iloc[0] == 6 and not cov["ci_lo"].isna().any()
+
+
+def test_cluster_by_identity_resamples_students_not_sessions():
+    # 10 students in 2 sessions: half are always confirmed, half never. Student clusters give a
+    # CI of the right width; the two sessions would be two clusters with identical outcomes.
+    ids = [f"X{i:02d}" for i in range(10)]
+    tr = {"s1": (ids, []), "s2": (ids, [])}
+    conf = {i: 1.0 for i in ids[:5]}
+    sess = {"s1": (conf, False, 0, 0), "s2": (conf, False, 0, 0)}
+    r = stats.analyze(replay_rows("B2", sess), truth_rows(tr), [("B2", {})], n_boot=2000, seed=1,
+                      cluster_by="identity")  # fmt: skip
+    m = r["metrics"].set_index("metric").loc["recall_roster"]
+    assert m["n_clusters"] == 10 and m["estimate"] == pytest.approx(0.5)
+    assert 0.15 < m["ci_lo"] < 0.3 and 0.7 < m["ci_hi"] < 0.85
+    with pytest.raises(ValueError, match="cluster_by"):
+        stats.analyze(replay_rows("B2", sess), truth_rows(tr), [("B2", {})], n_boot=5,
+                      cluster_by="clip")  # fmt: skip
+
+
+def test_cluster_by_identity_needs_class_prefix():
+    tr = {"s1": (["p1", "X02"], [])}
+    sess = {"s1": ({"p1": 1.0}, False, 0, 0)}
+    with pytest.raises(ValueError, match="class-prefixed"):
+        stats.analyze(replay_rows("B2", sess), truth_rows(tr), [("B2", {})], n_boot=5,
+                      cluster_by="identity")  # fmt: skip
+    # the same data is fine by session, and class|id is accepted
+    stats.analyze(replay_rows("B2", sess), truth_rows(tr), [("B2", {})], n_boot=5)
+    tr = {"s1": (["X|p1"], [])}
+    sess = {"s1": ({"X|p1": 1.0}, False, 0, 0)}
+    stats.analyze(replay_rows("B2", sess), truth_rows(tr), [("B2", {})], n_boot=5, cluster_by="identity")
+
+
+def test_audit_matches_the_exact_variant():
+    # two FAD variants confirm X01 in s1; the audit marks it wrong for hits=2 only
+    tr = {"s1": (["X01"], [])}
+    rows = []
+    for h in (1.0, 2.0):
+        r = replay_rows("FAD", {"s1": ({"X01": 1.0}, False, 0, 0)}, hits=h, sample_interval=5.0)
+        r["gallery"] = "full"
+        rows.append(r)
+    rep = pd.concat(rows, ignore_index=True)
+    audit = pd.DataFrame([dict(session="s1", identity="X01", rule="FAD", hits=2.0, sample_interval=5.0,
+                               gallery="full")])
+    res = {h: stats.analyze(rep, truth_rows(tr), [("F", {"hits": str(h)})], audit=audit, n_boot=5)
+           for h in (1.0, 2.0)}
+    rid = lambda h: res[h]["metrics"].set_index("metric").loc["recall_id", "estimate"]
+    assert rid(1.0) == 1.0 and rid(2.0) == 0.0
+    # another gallery tag or blank-vs-value does not match
+    audit.loc[0, "gallery"] = "lco"
+    assert stats.analyze(rep, truth_rows(tr), [("F", {"hits": "2"})], audit=audit,
+                         n_boot=5)["metrics"].set_index("metric").loc["recall_id", "estimate"] == 1.0

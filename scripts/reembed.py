@@ -205,6 +205,20 @@ def reembed_log(log_dir, camera, video, embedder, out_dir, aligner, log=print):
     return meta
 
 
+def select_jobs(idx, sessions=None, class_label=None):
+    """Index rows to re-embed: optional class_label and sessions (log directory names such as
+    2025-07-10_morning). A session that matches no row is an error."""
+    if class_label:
+        idx = idx[idx["class_label"] == class_label]
+    if sessions:
+        name = idx["log_dir"].map(lambda p: Path(p).name)
+        missing = sorted(set(sessions) - set(name))
+        if missing:
+            raise SystemExit(f"sessions not in the index: {missing}")
+        idx = idx[name.isin(sessions)]
+    return idx
+
+
 def out_dir_for(out_root, log_dir, logs_root):
     try:
         rel = Path(log_dir).resolve().relative_to(Path(logs_root).resolve())
@@ -226,6 +240,7 @@ def main():
     ap.add_argument("--out_root", default=None, help="default downloads/logs_emb/<embedder_tag>")
     ap.add_argument("--device", default="cpu", choices=["cpu", "cuda"])
     ap.add_argument("--class_label", default=None, help="only index rows with this class_label")
+    ap.add_argument("--sessions", nargs="+", default=None, help="only these log dirs, e.g. 2025-07-10_morning")
     ap.add_argument("--limit", type=int, default=None)
     args = ap.parse_args()
 
@@ -236,8 +251,7 @@ def main():
     aligner = FaceAligner(enabled=True, device=args.device)
     if args.index:
         idx = pd.read_csv(args.index)
-        if args.class_label:
-            idx = idx[idx["class_label"] == args.class_label]
+        idx = select_jobs(idx, args.sessions, args.class_label)
         jobs = list(zip(idx["log_dir"], idx["camera"], idx["video_path"]))
     else:
         jobs = [(args.log_dir, args.camera, args.video)]

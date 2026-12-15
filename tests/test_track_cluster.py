@@ -61,6 +61,19 @@ def test_run_clusters_across_sessions_and_skips_missing(tmp_path):
     assert set(df.columns) >= {"log_dir", "camera", "track_id", "cluster"}
 
 
+def test_min_faces_test_sessions(tmp_path):
+    ids = random_identities(2, seed=3)
+    root = tmp_path / "logs"
+    for s in ("s1", "s2"):
+        write_fake_log(root / s, "CAM_01__a", ids, n_tracks=2, faces_per_track=7, seed=1)
+    kw = dict(crops=0, min_width=0, min_norm=0)
+    res = TC.run("X", ["s1", "s2"], root, tmp_path / "lab", **kw)  # enroll needs 10, test needs 5
+    assert res["tracks"] == 2
+    assert pd.read_csv(tmp_path / "lab/X/clusters.csv").log_dir.unique().tolist() == ["s2"]
+    assert TC.run("X", ["s1", "s2"], root, tmp_path / "lab", min_faces_test=10, **kw)["tracks"] == 0
+    assert TC.run("X", ["s1", "s2"], root, tmp_path / "lab", min_faces=5, **kw)["tracks"] == 4
+
+
 def test_alt_embedding_root(tmp_path):
     root, _ = make_logs(tmp_path)
     alt = tmp_path / "emb" / "s1"

@@ -129,16 +129,19 @@ def cut_crops(tracks_by_clip, crop_dir, k=4, size=112, margin=0.25):
 
 
 def run(cls, sessions, logs_root, out_root, emb_root=None, threshold=0.5, min_width=40, min_norm=20,
-        min_faces=10, crops=4):
+        min_faces=10, crops=4, min_faces_test=5):
+    """sessions[0] is the enroll session (min_faces); the others are test sessions (min_faces_test,
+    user decision Q2 of docs/confirmatory_protocol.md)."""
     logs_root, out_root = Path(logs_root), Path(out_root)
     tracks, by_clip = [], {}
-    for s in sessions:
+    for n_s, s in enumerate(sessions):
+        mf = min_faces if n_s == 0 else min_faces_test
         for log_dir, camera in list_clips(logs_root / s):
             emb_dir = Path(emb_root) / s if emb_root else None
             if emb_dir is not None and not (emb_dir / f'{camera}.npy').exists():
                 continue
             try:
-                ts = good_tracks(log_dir, camera, emb_dir, min_width, min_norm, min_faces)
+                ts = good_tracks(log_dir, camera, emb_dir, min_width, min_norm, mf)
             except (OSError, ValueError) as e:
                 print('skip', log_dir, camera, e)
                 continue
@@ -172,12 +175,13 @@ def main():
     ap.add_argument('--threshold', type=float, default=0.5, help='cosine distance cut')
     ap.add_argument('--min_width', type=float, default=40)
     ap.add_argument('--min_norm', type=float, default=20)
-    ap.add_argument('--min_faces', type=int, default=10)
+    ap.add_argument('--min_faces', type=int, default=10, help='enroll session (first of --sessions)')
+    ap.add_argument('--min_faces_test', type=int, default=5, help='test sessions (all but the first)')
     ap.add_argument('--crops', type=int, default=4, help='crops per track (0 = none)')
     a = ap.parse_args()
     sessions = a.sessions or CLASSES[a.cls]
     print(a.cls, run(a.cls, sessions, a.logs, a.out, a.emb_root, a.threshold, a.min_width,
-                     a.min_norm, a.min_faces, a.crops))
+                     a.min_norm, a.min_faces, a.crops, a.min_faces_test))
 
 
 if __name__ == '__main__':

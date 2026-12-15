@@ -1,0 +1,14 @@
+# Backlog: decisions made without the user
+
+One entry per decision: what, why, source, how to undo. Newest first.
+
+## 2026-12-15 overnight run
+
+- Audit verdict when no class has half the faces: plurality, ties to the worse class (wrong > unresolved > correct); protocol §8 says so. Undo: change verdict() in analysis/audit_confirmations.py and §8 before the tag.
+- Join rule uses "other classes ≤ 0.30" (protocol text) not "< 0.30". Undo: analysis/recurrence.py constant.
+- FAD sampling: fixed instants every 5 s on the clip clock, nearest logged frame within ~0.1 s, chosen before unaligned faces are dropped (faithful to the paper). FAD confirmation traced only to the hits on the track that reached --hits. Undo: sampled_mask in analysis/replay.py.
+- Baseline mode (--emb_root) runs only B0, B2 and FAD, and needs explicit thresholds (docs/baseline_thresholds.md, lines like "tau: 0.31") and its own --out_root; FAD uses the B0 tau there. Undo: scripts/run_confirmatory.py.
+- Leave-camera-out (T5) runs B2 only, with its own replay_lco.csv / audit_lco. Undo: scripts/run_confirmatory.py.
+- stats --cluster_by identity requires class-prefixed IDs (X01..) so classes cannot merge.
+- Cluster cross-check embedder for labelling (protocol Q3): E (AdaFace), as S16 proposed; it is the strongest non-ArcFace model we have. Undo: pass another --emb_root to analysis/track_cluster.py.
+- Recurrence thresholds for adding 17/07 evening, 18/07, 25/07 mornings to a class (protocol Q6): join if ≥0.60 of good tracks match one class and <0.30 match any other, as S16 proposed. Undo: change the constants in analysis/recurrence.py before the protocol tag.
