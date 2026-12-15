@@ -18,17 +18,18 @@ Revise and extend the IJIES paper (strategy A, see DECISIONS.md) using all downl
 ## Now
 
 - OVERNIGHT RUN (user, 2026-12-15): work autonomously, commit locally per batch, never push. Self-made decisions: docs/backlog.md. Brief for agents: docs/overnight_brief.md.
-- M1 done (downloads/results/gallery_source/README_merge.md): merging ID 37 into 30 leaves B2/B3/B4 unchanged but breaks B0/B1/FAD on the 12 clean negatives (sessions with false attendance 0/1/0 → 12/12/9). Cause, seen on the crops: the 15 ID-37 crops are tops of heads / head-down / hand-covered faces and match any head-down face; their old medoid also removed 125 similar crops of other IDs. Size and sharpness do not separate them, so the gate must be pose-based.
-- Q1 (agent running): gallery pose gate on src07m, then negatives + pilot for all rules with and without the gate (includes the E1 rerun on src07m). Output downloads/results/gallery_gate/.
-- B4: one-pass re-embed Q,E,D running (log downloads/logs_emb_multi.out). 18:49: Q 58, E 12, D 12 logs. Resume after a session restart: `.venv/bin/python scripts/reembed.py --index downloads/logs/index.csv --embedder Q,E,D --device cuda --sessions 2025-07-15_evening 2025-07-10_morning 2025-07-15_morning 2025-07-17_morning 2025-07-10_afternoon 2025-07-17_afternoon 2025-07-11_afternoon 2025-07-16_afternoon`. Then: analysis.pairs on the same pairs, AdaFace track_cluster to a separate --out, cluster_agree.
+- M1 done (downloads/results/gallery_source/README_merge.md): merging ID 37 into 30 leaves B2/B3/B4 unchanged but breaks B0/B1/FAD hits=3 on the 12 clean negatives (sessions with false attendance 0/1/0 → 12/12/9). Cause: 125 crops of other IDs (tops of heads, head-down, covered faces) that the old ID-37 medoid used to remove. No ID-37 crop survives cleaning in src07m; the 15 ID-37 vectors are a hub only in the control gallery src07r.
+- Q1 done (downloads/results/gallery_gate/README.md, tables.md): optional gallery gate = SCRFD landmarks found + plausible fit (scripts/face_pose.py, clean_gallery --pose_csv, off by default; threshold fixed before replay). src07m → gated main src07mg, false attendances on clean negatives: B0 81→0, B1 29→0, B2 6→11, B4 n_min=2 2→3, B4 n_min=3 1→1, FAD hits=3 20→0. Pilot confirmed/identity-correct/missed (51 present), gated: B2 and B4 49/36/3, FAD hits=3 41/36/10. 17/07 evening: no false ID with the main gate.
+- WAITING ON USER: adopt the gate (main)? main rule? Recommended: gate main + B4 n_min=3, gap 0; B2 and FAD hits=3 reported next to it. These choices were made after seeing the pilot and class_1 negatives; the protocol must say so.
+- B4: one-pass re-embed Q,E,D running (log downloads/logs_emb_multi.out). 19:54: Q 58, E 22, D 22 of 58 logs. Resume after a session restart: `.venv/bin/python scripts/reembed.py --index downloads/logs/index.csv --embedder Q,E,D --device cuda --sessions 2025-07-15_evening 2025-07-10_morning 2025-07-15_morning 2025-07-17_morning 2025-07-10_afternoon 2025-07-17_afternoon 2025-07-11_afternoon 2025-07-16_afternoon`. Then: analysis.pairs on the same pairs, AdaFace track_cluster to a separate --out, cluster_agree.
 - Review hub: `.venv/bin/python tools/review_hub/server.py` → http://127.0.0.1:8890. It dies with the session; restart it. Questions answered by the user (58 of 59). No X/Y/Z labels.csv saved yet.
-- Waiting on user: X/Y/Z labelling on the hub; whether to adopt the gallery pose gate (show Q1 results); the main rule (see Next 1).
+- Waiting on user: X/Y/Z labelling on the hub; the gate and the main rule (above).
 
 ## Next
 
 Scope (user, 2026-12-15): >1 month, full plan. Decisions in DECISIONS.md "Paper strategy".
 
-1. When Q1 finishes: show the user B2 vs B4 n_min 2/3 vs FAD (and B2 + quality gate if approved) on pilot + negatives, and let them choose the main rule BEFORE the protocol tag. Preliminary (src07): clean-negative false attendances B2 6, B4 n_min=2 2, n_min=3 1, FAD hits=3 0; pilot confirmations over 4 splits (50 present): B2 49, B4 n_min=2/3 49, FAD hits=3 40. R1.9: at K=200 the runner-up is absent for 91% of accepted pilot faces (margin test nearly vacuous with 16 IDs); taking the runner-up from the whole gallery leaves negative FA at 6.
+1. After the user picks the gate and the main rule: write both into docs/confirmatory_protocol.md (and the X/Y/Z gallery build) BEFORE the tag. R1.9: at K=200 the runner-up is absent for 91% of accepted pilot faces (src07), so the margin test is nearly vacuous with 16 IDs.
 2. Calibrate baseline thresholds on the 15/07 pilot (docs/baseline_thresholds.md) once the Q/E/D embeddings exist.
 3. Finish docs/confirmatory_protocol.md, then git tag it BEFORE any X/Y/Z replay.
 4. After the X/Y/Z labels are done: lock them (sha1) and run scripts/run_confirmatory.py.

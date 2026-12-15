@@ -16,6 +16,12 @@ Steps, applied per identity in this order (each sees only the survivors of the p
     below min(--mislabel_abs (0.3), the --mislabel_pct (2nd) percentile of its identity).
 Ties: lowest index in the path-sorted order. No randomness is used.
 
+Optional step 0, off by default (--pose_csv): a pose gate that drops crops whose face is not
+usable (no SCRFD landmarks, low landmark score, strong yaw, or squashed eye-mouth height, see
+scripts/face_pose.py) before the four steps. Without the option nothing changes (outputs are
+byte for byte the same); with it the step counts get a 'pose' row/column and params_<version>.json
+the gate values.
+
 Outputs in --out_dir: manifest_<version>.csv, step_counts_<version>.csv, params_<version>.json
 and, with --symlink, kept_<version>/<label>/<crop> symlinks.
 """
@@ -96,11 +102,13 @@ def medoid(e):
 
 
 def clean(embs, labels, paths, dup_thr=0.8, outlier_thr=0.2, max_per_id=1000, mislabel_abs=0.3,
-          mislabel_pct=2.0):
-    """Runs the four steps. Returns (manifest DataFrame, step counts DataFrame).
+          mislabel_pct=2.0, pose_ok=None):
+    """Runs the four steps. Returns (manifest DataFrame, step counts DataFrame, per-ID counts).
 
     paths/labels/embs are in the order given; rows are processed in path-sorted order per label.
+    pose_ok: optional bool array (one per row); rows with False are dropped first, at step 'pose'.
     """
+    all_steps = (['pose'] if pose_ok is not None else []) + STEPS
     embs = unit(embs)
     n = len(paths)
     cols = {c: np.full(n, np.nan) for c in ['max_cos_to_kept', 'cos_to_mean', 'fps_rank',
@@ -109,16 +117,25 @@ def clean(embs, labels, paths, dup_thr=0.8, outlier_thr=0.2, max_per_id=1000, mi
     best_other = [''] * n
     dropped = [''] * n
     reason = [''] * n
-    labs = sorted(set(labels))
-    idx = {l: sorted((i for i in range(n) if labels[i] == l), key=lambda i: paths[i]) for l in labs}
-    alive = {l: np.array(idx[l]) for l in labs}
     def mark(l, rows, drop_mask, step, why):
         for i, d in zip(rows, drop_mask):
             if d:
                 dropped[i], reason[i] = step, why(i)
 
+    labs = sorted(set(labels))
+    idx = {l: sorted((i for i in range(n) if labels[i] == l), key=lambda i: paths[i]) for l in labs}
+    alive = {l: np.array(idx[l]) for l in labs}
+    if pose_ok is not None:
+        pose_ok = np.asarray(pose_ok, bool)
+        if len(pose_ok) != n:
+            raise ValueError('pose_ok needs one value per row')
+        for l in labs:
+            mark(l, alive[l], ~pose_ok[alive[l]], 'pose', lambda i: 'pose gate: face not usable')
+            alive[l] = alive[l][pose_ok[alive[l]]]
     for l in labs:  # step 1
         rows = alive[l]
+        if not len(rows):
+            continue
         keep, dof, mc = step_dedup(embs[rows], dup_thr)
         cols['max_cos_to_kept'][rows] = mc
         for k, i in enumerate(rows):
@@ -167,7 +184,7 @@ def clean(embs, labels, paths, dup_thr=0.8, outlier_thr=0.2, max_per_id=1000, mi
                     f'cos to own medoid {cols["cos_own_medoid"][i]:.3f} < {thr:.3f}'))
             alive[l] = rows[keep]
     counts, rem = [{'step': 'input', 'dropped': 0, 'remaining': n}], n
-    for st in STEPS:
+    for st in all_steps:
         d = sum(1 for x in dropped if x == st)
         rem -= d
         counts.append({'step': st, 'dropped': d, 'remaining': rem})
@@ -176,7 +193,7 @@ def clean(embs, labels, paths, dup_thr=0.8, outlier_thr=0.2, max_per_id=1000, mi
                         'best_other_label': best_other, **cols})
     man = man[MANIFEST_COLS].sort_values(['label', 'path'], kind='stable').reset_index(drop=True)
     cnt_id = pd.DataFrame([dict(label=l, input=len(idx[l]), **{s: sum(
-        1 for i in idx[l] if dropped[i] == s) for s in STEPS}, kept=len(alive[l])) for l in labs])
+        1 for i in idx[l] if dropped[i] == s) for s in all_steps}, kept=len(alive[l])) for l in labs])
     return man, pd.DataFrame(counts), cnt_id
 
 
@@ -237,6 +254,11 @@ def main(argv=None):
     ap.add_argument('--mislabel_abs', type=float, default=0.3)
     ap.add_argument('--mislabel_pct', type=float, default=2.0)
     ap.add_argument('--symlink', action='store_true', help='also write kept_<version>/ symlinks')
+    ap.add_argument('--pose_csv', help='optional pose gate (step 0): landmark table from scripts/face_pose.py')
+    ap.add_argument('--pose_min_score', type=float, default=0.3, help='SCRFD landmark score')
+    ap.add_argument('--pose_max_yaw', type=float, default=1.0, help='|nose offset| / eye distance')
+    ap.add_argument('--pose_min_height', type=float, default=0.45, help='eye-mouth height / eye distance')
+    ap.add_argument('--pose_max_height', type=float, default=2.5)
     ap.add_argument('--merge', default='', help='label map applied before cleaning, e.g. 37:30 (comma list)')
     a = ap.parse_args(argv)
     out = Path(a.out_dir)
@@ -261,12 +283,24 @@ def main(argv=None):
     labels = [mp.get(l, l) for l in labels]
     kw = dict(dup_thr=a.dup_thr, outlier_thr=a.outlier_thr, max_per_id=a.max_per_id,
               mislabel_abs=a.mislabel_abs, mislabel_pct=a.mislabel_pct)
-    man, counts, cnt_id = clean(embs, labels, paths, **kw)
+    pose_ok = None
+    if a.pose_csv:
+        import face_pose
+        tab = pd.read_csv(a.pose_csv).set_index('path')
+        miss = [p for p in paths if p not in tab.index]
+        if miss:
+            raise SystemExit(f'{len(miss)} crops missing from {a.pose_csv}, e.g. {miss[0]}')
+        pose_ok = face_pose.usable_mask(tab.loc[paths].reset_index(), a.pose_min_score,
+                                        a.pose_max_yaw, a.pose_min_height, a.pose_max_height)
+    man, counts, cnt_id = clean(embs, labels, paths, pose_ok=pose_ok, **kw)
     man.to_csv(out / f'manifest_{a.version}.csv', index=False, float_format='%.5f')
     counts.to_csv(out / f'step_counts_{a.version}.csv', index=False)
     cnt_id.to_csv(out / f'step_counts_per_id_{a.version}.csv', index=False)
     params = dict(version=a.version, gallery_dir=str(gdir), n_input=len(paths), **kw, merge=mp,
                   embeddings_sha1=hashlib.sha1(np.ascontiguousarray(embs).tobytes()).hexdigest())
+    if a.pose_csv:
+        params.update(pose_csv=str(a.pose_csv), pose_min_score=a.pose_min_score,
+                      pose_max_yaw=a.pose_max_yaw, pose_min_height=a.pose_min_height, pose_max_height=a.pose_max_height)
     (out / f'params_{a.version}.json').write_text(json.dumps(params, indent=1))
     if a.symlink:
         for _, row in man[man.kept].iterrows():
