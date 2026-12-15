@@ -35,6 +35,7 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'scripts'))
+from clean_gallery import parse_merge  # noqa: E402
 
 # The paper's gallery clips (44.5 min, Table 2): CAM_07 x8, CAM_06 x2, CAM_03 x1.
 GALLERY_CLIPS = ('CAM_07__184848.927', 'CAM_07__184906.152', 'CAM_07__190456.214',
@@ -138,8 +139,13 @@ def stage_gallery(a):
     out.mkdir(parents=True, exist_ok=True)
     paths, labels, frames = list_crops(a.crop_dir)
     E = read_crop_embeddings(a.crop_index, a.crop_labels, labels)
-    src = crop_source_table(paths, labels, frames, E, load_clip_logs(a.logs))
-    src.to_csv(out / 'crop_source.csv', index=False)
+    if a.reuse_source and (out / 'crop_source.csv').exists():
+        src = pd.read_csv(out / 'crop_source.csv', dtype={'label': str}, keep_default_na=False)
+        if list(src.path) != paths:
+            raise SystemExit('crop_source.csv does not match the crop folder')
+    else:
+        src = crop_source_table(paths, labels, frames, E, load_clip_logs(a.logs))
+        src.to_csv(out / 'crop_source.csv', index=False)
     m = select_gallery(src, a.gallery_clips, a.thr)
     print(f'crop_source: {len(src)} crops, {int((src["cos"] > a.thr).sum())} with cos > {a.thr}, '
           f'{int(m.sum())} from the {len(a.gallery_clips)} gallery clips')
@@ -148,7 +154,8 @@ def stage_gallery(a):
     sel = [p for p, k in zip(paths, m) if k]
     (out / f'list_{v}.txt').write_text('\n'.join(sel) + '\n')
     clean_gallery.main(['--gallery_dir', a.crop_dir, '--embeddings', str(out / f'emb_{v}.npy'),
-                        '--list', str(out / f'list_{v}.txt'), '--out_dir', str(out), '--version', v])
+                        '--list', str(out / f'list_{v}.txt'), '--out_dir', str(out), '--version', v,
+                        '--merge', a.merge])
     man = pd.read_csv(out / f'manifest_{v}.csv', dtype={'label': str})
     X, lab = build_faiss(man, E[m], sel, a.exclude_ids)
     idx = faiss.IndexFlatIP(X.shape[1])
@@ -208,8 +215,37 @@ def label_tracks(logs, rows, clips, min_faces=2, min_frac=0.8):
                                       'n_top', 'frac', 'identity', 't_first', 't_last'])
 
 
+def apply_user_answers(tracks, answers, merge=None):
+    """Overrides track identities with the user's review answers.
+
+    answers: review answers.json (dict key -> {'answer': ...}). Only keys 'inspect_<camera>_<track>'
+    are used: the answer is the track's true identity (mapped through merge; '' = unknown, which
+    clears the identity). Adds a column source = crops | user. Tracks missing from the table are
+    appended (identity from the answer, counts 0).
+    """
+    merge = merge or {}
+    tr = tracks.copy()
+    tr['source'] = 'crops'
+    for key, v in answers.items():
+        if not key.startswith('inspect_'):
+            continue
+        cam, _, trk = key[len('inspect_'):].rpartition('_')
+        ans = str(v.get('answer', '')).strip()
+        ans = merge.get(ans, ans)
+        hit = (tr.camera == cam) & (tr.track_id == int(trk))
+        if not hit.any():
+            tr.loc[len(tr)] = dict(camera=cam, track_id=int(trk), n_rows=0, n_labelled=0, top_label='',
+                                   n_top=0, frac=0.0, identity='', t_first=np.nan, t_last=np.nan,
+                                   source='crops')
+            hit = (tr.camera == cam) & (tr.track_id == int(trk))
+        tr.loc[hit, 'identity'] = ans
+        tr.loc[hit, 'source'] = 'user'
+    return tr
+
+
 def stage_tracks(a):
     out = Path(a.out)
+    merge = parse_merge(a.merge)
     paths, labels, frames = list_crops(a.crop_dir)
     E = read_crop_embeddings(a.crop_index, a.crop_labels, labels)
     logs = load_clip_logs(a.logs)
@@ -217,10 +253,13 @@ def stage_tracks(a):
     if list(src.path) != paths:
         raise SystemExit('crop_source.csv does not match the crop folder; run stage gallery')
     clips = list(SPLIT_OF)
+    src['label'] = src['label'].map(lambda l: merge.get(l, l))
     rows = label_rows(src, E, logs, clips, a.thr)
-    rows.to_csv(out / 'row_labels.csv', index=False)
     tr = label_tracks(logs, rows, clips)
-    tr.to_csv(out / 'track_labels.csv', index=False)
+    if a.answers:
+        tr = apply_user_answers(tr, json.loads(Path(a.answers).read_text()), merge)
+    rows.to_csv(out / f'row_labels{a.suffix}.csv', index=False)
+    tr.to_csv(out / f'track_labels{a.suffix}.csv', index=False)
     n = len(tr)
     print(f'rows labelled {len(rows)} of {sum(len(logs[c][0]) for c in clips)}; '
           f'tracks {n}, with identity {int((tr.identity != "").sum())}')
@@ -235,14 +274,18 @@ def make_mapping(src_mapping, out_csv):
     mp.to_csv(out_csv, index=False)
 
 
-def trace_confirmations(res, acc, tracks, enrolled):
+def trace_confirmations(res, acc, tracks, enrolled, rule=None):
     """Per session and confirmed ID: was the confirming face on a track labelled with that ID?
 
     res: replay result (rows camera == 'ALL'), acc: accepted faces, tracks: track_labels.
     The confirming face is the earliest accepted face of the ID in the session (rule B2 confirms
     on one accepted face, so that face is the cause). Also counts all accepted faces of the ID by
-    the identity of their track: same ID, another ID, or no identity.
+    the identity of their track: same ID, another ID, or no identity. With rule, only the rows
+    of that rule in res and acc are used and the confirming face follows confirming_face().
     """
+    if rule is not None:
+        res = res[res.rule == rule]
+        acc = acc[acc.rule == rule]
     ident = {(r.camera, r.track_id): r.identity for r in tracks.itertuples()}
     acc = acc.assign(track_identity=[ident.get((c, t), '') or '' for c, t in
                                      zip(acc.camera, acc.track_id)])
@@ -258,7 +301,9 @@ def trace_confirmations(res, acc, tracks, enrolled):
         pres = {x for x in present.get(s, set()) if x in enrolled}
         for lab in conf:
             g = acc[(acc.session == s) & (acc.label == lab)].sort_values(['time', 'camera', 'row'])
-            f = g.iloc[0]
+            f = confirming_face(g, rule or 'B2')
+            if f is None:
+                continue
             det.append(dict(session=s, label=lab, present=lab in pres,
                             first_camera=f.camera, first_track=int(f.track_id),
                             first_time=float(f.time), first_track_identity=f.track_identity,
@@ -282,7 +327,59 @@ def trace_confirmations(res, acc, tracks, enrolled):
     return pd.DataFrame(det), pd.DataFrame(summ)
 
 
+def confirming_face(g, rule, hits=3):
+    """The accepted face that caused the confirmation of one ID (g = its accepted faces).
+
+    B0, B1, B2, B4 (n_min 1) confirm on the earliest accepted face; B3 is approximated by the
+    same face (its confirmation needs on-screen time, the first accepted face starts it); FAD
+    confirms when one track reaches `hits` accepted faces: the face that completes the earliest
+    such track. Returns a row of g, or None if FAD never reached the hits.
+    """
+    g = g.sort_values(['time', 'camera', 'row'])
+    if rule != 'FAD':
+        return g.iloc[0]
+    best = None
+    for _, t in g.groupby(['camera', 'track_id']):
+        if len(t) >= hits and (best is None or t.iloc[hits - 1].time < best.time):
+            best = t.iloc[hits - 1]
+    return best
+
+
+def stage_check_multi(a):
+    """Replay several presets (B0..B4, FAD) on the splits and trace every confirmation."""
+    from analysis import replay as rp
+    out = Path(a.out)
+    sfx = a.suffix
+    names = [x for x in a.presets.split(',') if x]
+    cli = ['--mapping', str(out / 'mapping_split.csv'), '--index', str(out / f'gallery_{a.version}.faiss'),
+           '--labels', str(out / f'gallery_{a.version}_labels.pkl'), '--out', str(out / f'replay_split{sfx}.csv'),
+           '--dump_accepted', str(out / f'accepted_split{sfx}.csv')]
+    pre = [x for x in names if x != 'FAD']
+    if len(pre) < 2 and 'FAD' in names:
+        raise SystemExit('give at least two presets next to FAD (see analysis.replay --rule)')
+    cli += ['--preset', ','.join(pre)] + (['--rule', 'FAD'] if 'FAD' in names else [])
+    rp.main(cli)
+    res = pd.read_csv(out / f'replay_split{sfx}.csv')
+    acc = pd.read_csv(out / f'accepted_split{sfx}.csv', dtype={'label': str})
+    tf = a.tracks_file or f'track_labels{sfx}.csv'
+    tracks = pd.read_csv(out / tf, dtype={'identity': str, 'top_label': str}, keep_default_na=False)
+    from analysis.replay import Gallery
+    enrolled = set(Gallery.from_files(out / f'gallery_{a.version}.faiss',
+                                      out / f'gallery_{a.version}_labels.pkl').labels)
+    summs = []
+    for rule in sorted(res.rule.unique()):
+        det, summ = trace_confirmations(res, acc, tracks, enrolled, rule=rule)
+        det.to_csv(out / f'identity_correct{sfx}_{rule}.csv', index=False)
+        summ.insert(0, 'rule', rule)
+        summs.append(summ)
+    allsum = pd.concat(summs, ignore_index=True)
+    allsum.to_csv(out / f'identity_correct_summary{sfx}.csv', index=False)
+    print(allsum.to_string(index=False))
+
+
 def stage_check(a):
+    if a.presets:
+        return stage_check_multi(a)
     from analysis.replay import Gallery, param_points, read_entries, replay
     from config.settings import PRESETS
     out = Path(a.out)
@@ -327,11 +424,20 @@ def main(argv=None):
     ap.add_argument('--version', default='src07')
     ap.add_argument('--thr', type=float, default=0.7, help='min crop-to-face cosine')
     ap.add_argument('--gallery_clips', default=','.join(GALLERY_CLIPS))
-    ap.add_argument('--exclude_ids', default='37', help='comma list (latecomer, not enrolled)')
+    ap.add_argument('--exclude_ids', default=None,
+                    help="comma list not enrolled (default '37' = the old latecomer assumption; '' with --merge)")
+    ap.add_argument('--merge', default='', help='label map applied before cleaning, e.g. 37:30')
+    ap.add_argument('--reuse_source', action='store_true', help='reuse crop_source.csv if it matches the folder')
+    ap.add_argument('--answers', help='review answers.json: inspect_<camera>_<track> overrides the track identity')
+    ap.add_argument('--suffix', default='', help='suffix of track/row/check output files, e.g. _m')
+    ap.add_argument('--presets', help='check: comma list e.g. paper_b0,...,paper_b4,FAD (all rules traced)')
+    ap.add_argument('--tracks_file', help='check: track label CSV in --out (default track_labels<suffix>.csv)')
     ap.add_argument('--preset', default='paper_b2')
     ap.add_argument('--sanity_mapping', help='mapping.csv with offsets; (re)writes mapping_split.csv')
     a = ap.parse_args(argv)
     a.gallery_clips = [c for c in a.gallery_clips.split(',') if c]
+    if a.exclude_ids is None:
+        a.exclude_ids = '' if a.merge else '37'
     a.exclude_ids = [c for c in a.exclude_ids.split(',') if c]
     os.environ.setdefault('CUDA_VISIBLE_DEVICES', '')
     if a.stage in ('gallery', 'all'):

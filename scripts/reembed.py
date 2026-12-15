@@ -135,10 +135,23 @@ def read_boxes(video, boxes_by_frame, aligner):
 
 
 def reembed_log(log_dir, camera, video, embedder, out_dir, aligner, log=print):
-    """Re-embeds one log; returns the meta dict, or None if the output already exists."""
-    log_dir, out_dir = Path(log_dir), Path(out_dir)
-    if (out_dir / f"{camera}.json").exists():
-        return None
+    """Re-embeds one log with one embedder; returns the meta dict, or None if the output exists."""
+    res = reembed_log_multi(log_dir, camera, video, [(embedder, out_dir)], aligner, log)
+    return res[0]
+
+
+def reembed_log_multi(log_dir, camera, video, targets, aligner, log=print):
+    """Re-embeds one log with several embedders in one decode/align pass.
+
+    targets: list of (embedder, out_dir). A target whose out_dir/<camera>.json exists is skipped
+    (and the video is not read at all when every target is done). Returns one meta dict (or None
+    if skipped) per target, in order. Each embedder writes its own files, .json last.
+    """
+    log_dir = Path(log_dir)
+    todo = [i for i, (_, d) in enumerate(targets) if not (Path(d) / f"{camera}.json").exists()]
+    results = [None] * len(targets)
+    if not todo:
+        return results
     faces = pd.read_csv(log_dir / f"{camera}.csv")
     orig = np.load(log_dir / f"{camera}.npy", mmap_mode="r")
     assert len(faces) == len(orig), f"{log_dir}/{camera}: csv {len(faces)} rows, npy {len(orig)}"
@@ -147,22 +160,25 @@ def reembed_log(log_dir, camera, video, embedder, out_dir, aligner, log=print):
     for fr, grp in faces.groupby("frame", sort=True):
         boxes_by_frame[int(fr)] = (grp.index.to_numpy(), grp[["x1", "y1", "x2", "y2"]].to_numpy())
     start = time.time()
-    embedder.seconds, embedder.count = 0.0, 0
-    out, filled = None, np.zeros(n, bool)
+    embs = [targets[i][0] for i in todo]
+    for e in embs:
+        e.seconds, e.count = 0.0, 0
+    outs = [None] * len(todo)
+    filled = [np.zeros(n, bool) for _ in todo]
     pending_rows, pending_faces = [], []
     mismatch = 0
     aligned_log = faces["aligned"].to_numpy()
 
     def flush():
-        nonlocal out
         if not pending_rows:
             return
-        raw = embedder.embed(pending_faces)
-        norm = raw / np.linalg.norm(raw, axis=1, keepdims=True)
-        if out is None:
-            out = np.zeros((n, raw.shape[1]), np.float16)
-        out[pending_rows] = norm.astype(np.float16)
-        filled[pending_rows] = True
+        for k, e in enumerate(embs):
+            raw = e.embed(pending_faces)
+            norm = raw / np.linalg.norm(raw, axis=1, keepdims=True)
+            if outs[k] is None:
+                outs[k] = np.zeros((n, raw.shape[1]), np.float16)
+            outs[k][pending_rows] = norm.astype(np.float16)
+            filled[k][pending_rows] = True
         pending_rows.clear()
         pending_faces.clear()
 
@@ -173,36 +189,42 @@ def reembed_log(log_dir, camera, video, embedder, out_dir, aligner, log=print):
         if len(pending_rows) >= 2 * BATCH:
             flush()
     flush()
-    if n == 0:
-        out = np.zeros((0, embedder.dim or 512), np.float16)
-    assert filled.all() and len(out) == n, "row count mismatch"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    np.save(out_dir / f"{camera}.npy", out)
-    shutil.copyfile(log_dir / f"{camera}.csv", out_dir / f"{camera}.csv")
-    meta = json.loads((log_dir / f"{camera}.json").read_text())
-    meta.update(
-        {
-            "embedder": embedder.tag,
-            "embedder_file": embedder.file,
-            "embedder_sha256": sha256(embedder.file),
-            "dims": int(out.shape[1]),
-            "faces": n,
-            "source_log": str(log_dir / camera),
-            "source_video": str(video),
-            "reembed_device": embedder.device,
-            "aligned_flag_mismatch": mismatch,
-            "reembed_seconds": round(time.time() - start, 1),
-            "embed_faces_per_s": round(embedder.count / max(embedder.seconds, 1e-9), 1),
-        }
-    )
-    tmp = out_dir / f"{camera}.json.tmp"
-    tmp.write_text(json.dumps(meta, indent=2))
-    tmp.rename(out_dir / f"{camera}.json")
-    log(
-        f'{camera}: {n} faces, dim {out.shape[1]}, {meta["reembed_seconds"]} s, '
-        f"aligned-flag mismatches {mismatch}"
-    )
-    return meta
+    src_meta = json.loads((log_dir / f"{camera}.json").read_text())
+    for k, i in enumerate(todo):
+        e, out_dir = targets[i]
+        out_dir = Path(out_dir)
+        out = outs[k]
+        if n == 0:
+            out = np.zeros((0, e.dim or 512), np.float16)
+        assert filled[k].all() and len(out) == n, "row count mismatch"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        np.save(out_dir / f"{camera}.npy", out)
+        shutil.copyfile(log_dir / f"{camera}.csv", out_dir / f"{camera}.csv")
+        meta = dict(src_meta)
+        meta.update(
+            {
+                "embedder": e.tag,
+                "embedder_file": e.file,
+                "embedder_sha256": sha256(e.file),
+                "dims": int(out.shape[1]),
+                "faces": n,
+                "source_log": str(log_dir / camera),
+                "source_video": str(video),
+                "reembed_device": e.device,
+                "aligned_flag_mismatch": mismatch,
+                "reembed_seconds": round(time.time() - start, 1),
+                "embed_faces_per_s": round(e.count / max(e.seconds, 1e-9), 1),
+            }
+        )
+        tmp = out_dir / f"{camera}.json.tmp"
+        tmp.write_text(json.dumps(meta, indent=2))
+        tmp.rename(out_dir / f"{camera}.json")
+        log(
+            f'{camera} [{e.tag}]: {n} faces, dim {out.shape[1]}, {meta["reembed_seconds"]} s, '
+            f"aligned-flag mismatches {mismatch}"
+        )
+        results[i] = meta
+    return results
 
 
 def select_jobs(idx, sessions=None, class_label=None):
@@ -216,6 +238,8 @@ def select_jobs(idx, sessions=None, class_label=None):
         if missing:
             raise SystemExit(f"sessions not in the index: {missing}")
         idx = idx[name.isin(sessions)]
+        order = {s: i for i, s in enumerate(sessions)}  # process in the order given
+        idx = idx.iloc[np.argsort(idx["log_dir"].map(lambda p: order[Path(p).name]).to_numpy(), kind="stable")]
     return idx
 
 
@@ -236,18 +260,24 @@ def main():
     ap.add_argument("--camera")
     ap.add_argument("--video")
     ap.add_argument("--logs_root", default="downloads/logs", help="base for the output layout")
-    ap.add_argument("--embedder", required=True, help="A-I, Q, folder, .onnx path or pack name")
-    ap.add_argument("--out_root", default=None, help="default downloads/logs_emb/<embedder_tag>")
+    ap.add_argument("--embedder", required=True, help="A-I, Q, folder, .onnx path or pack name; a comma list (Q,E,D) shares one decode/align pass")
+    ap.add_argument("--out_root", default=None, help="default downloads/logs_emb/<embedder_tag> (single embedder only)")
     ap.add_argument("--device", default="cpu", choices=["cpu", "cuda"])
     ap.add_argument("--class_label", default=None, help="only index rows with this class_label")
     ap.add_argument("--sessions", nargs="+", default=None, help="only these log dirs, e.g. 2025-07-10_morning")
     ap.add_argument("--limit", type=int, default=None)
     args = ap.parse_args()
 
+    import onnxruntime
+
+    onnxruntime.set_default_logger_severity(3)  # silence the shape warnings
     from core.aligner import FaceAligner
 
-    embedder = Embedder(args.embedder, args.device)
-    out_root = Path(args.out_root or ROOT / "downloads" / "logs_emb" / embedder.tag)
+    names = [x for x in args.embedder.split(",") if x]
+    if len(names) > 1 and args.out_root:
+        raise SystemExit("--out_root works with one embedder only")
+    embedders = [Embedder(x, args.device) for x in names]
+    out_roots = [Path(args.out_root or ROOT / "downloads" / "logs_emb" / e.tag) for e in embedders]
     aligner = FaceAligner(enabled=True, device=args.device)
     if args.index:
         idx = pd.read_csv(args.index)
@@ -256,9 +286,9 @@ def main():
     else:
         jobs = [(args.log_dir, args.camera, args.video)]
     for i, (log_dir, camera, video) in enumerate(jobs[: args.limit]):
-        out = out_dir_for(out_root, log_dir, args.logs_root)
+        targets = [(e, out_dir_for(r, log_dir, args.logs_root)) for e, r in zip(embedders, out_roots)]
         try:
-            reembed_log(log_dir, camera, video, embedder, out, aligner)
+            reembed_log_multi(log_dir, camera, video, targets, aligner)
         except Exception as e:  # keep going with the other clips
             print(f"[{i}] FAILED {log_dir}/{camera}: {e}", file=sys.stderr)
 

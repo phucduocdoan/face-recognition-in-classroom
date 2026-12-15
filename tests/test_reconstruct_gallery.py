@@ -158,3 +158,59 @@ def test_trace_confirmations():
     assert (r.confirmed, r.confirmed_present, r.present, r.first_correct, r.first_wrong_id,
             r.first_no_identity) == (3, 3, 3, 1, 1, 1)
     assert r.present_missed == 0 and r.any_same_id == 2
+
+
+def test_parse_merge():
+    assert rg.parse_merge('') == {} and rg.parse_merge('37:30, 5:6') == {'37': '30', '5': '6'}
+    with pytest.raises(SystemExit):
+        rg.parse_merge('37')
+
+
+def test_gallery_stage_merge(world):
+    base = ['--crop_dir', str(world['crop_dir']), '--crop_index', str(world['tmp'] / 'index.faiss'),
+            '--crop_labels', str(world['tmp'] / 'labels.pkl'), '--logs', str(world['logs_dir']),
+            '--gallery_clips', 'G1']
+    out = world['tmp'] / 'outm'
+    rg.main(['gallery', *base, '--out', str(out), '--version', 'src07m', '--merge', '37:2'])
+    lab = pickle.loads((out / 'gallery_src07m_labels.pkl').read_bytes())
+    assert set(lab) == {'1', '2'}  # 37 merged into 2, not excluded
+    man = pd.read_csv(out / 'manifest_src07m.csv', dtype={'label': str})
+    assert '37' not in set(man.label)
+    # reuse_source gives the same gallery
+    out2 = world['tmp'] / 'outm2'
+    out2.mkdir()
+    (out2 / 'crop_source.csv').write_bytes((out / 'crop_source.csv').read_bytes())
+    rg.main(['gallery', *base, '--out', str(out2), '--version', 'src07m', '--merge', '37:2', '--reuse_source'])
+    assert pickle.loads((out2 / 'gallery_src07m_labels.pkl').read_bytes()) == lab
+
+
+def test_apply_user_answers():
+    tr = pd.DataFrame([dict(camera='CAM_07__200028.932', track_id=4, n_rows=5, n_labelled=3, top_label='6',
+                            n_top=3, frac=1.0, identity='6', t_first=0.0, t_last=1.0),
+                       dict(camera='CAM_07__200028.932', track_id=5, n_rows=5, n_labelled=3, top_label='7',
+                            n_top=3, frac=1.0, identity='7', t_first=0.0, t_last=1.0)])
+    ans = {'inspect_CAM_07__200028.932_4': {'answer': '37'}, 'inspect_CAM_07__200028.932_5': {'answer': ''},
+           'inspect_CAM_07__200028.932_9': {'answer': '18'}, 'xs_5_x': {'answer': 'yes'}}
+    out = rg.apply_user_answers(tr, ans, {'37': '30'}).set_index('track_id')
+    assert out.loc[4, 'identity'] == '30' and out.loc[4, 'source'] == 'user'
+    assert out.loc[5, 'identity'] == '' and out.loc[5, 'source'] == 'user'
+    assert out.loc[9, 'identity'] == '18' and len(out) == 3
+    assert (tr.identity == ['6', '7']).all()  # input untouched
+
+
+def test_confirming_face_fad_and_rule_trace():
+    g = pd.DataFrame([dict(camera='c', row=i, track_id=t, time=tm) for i, (t, tm) in
+                      enumerate([(1, 1.0), (2, 2.0), (2, 3.0), (2, 4.0), (1, 5.0), (1, 6.0)])])
+    assert rg.confirming_face(g, 'B2').row == 0
+    assert rg.confirming_face(g, 'FAD', 3).row == 3  # track 2 completes 3 hits at t=4 before track 1 (t=6)
+    assert rg.confirming_face(g.iloc[:2], 'FAD', 3) is None
+    s = rg.SPLIT_OF[list(rg.SPLIT_OF)[2]]
+    c = list(rg.SPLIT_OF)[2]
+    res = pd.DataFrame([dict(session=s, camera='ALL', rule='B2', confirmed_ids='7'),
+                        dict(session=s, camera='ALL', rule='FAD', confirmed_ids='')])
+    tracks = pd.DataFrame([dict(camera=c, track_id=1, identity='7')])
+    acc = pd.DataFrame([dict(session=s, camera=c, row=0, track_id=1, time=1.0, label='7', rule='B2')])
+    det, summ = rg.trace_confirmations(res, acc, tracks, {'7'}, rule='B2')
+    assert len(det) == 1 and summ.iloc[0].first_correct == 1
+    det, summ = rg.trace_confirmations(res, acc, tracks, {'7'}, rule='FAD')
+    assert len(det) == 0 and summ.iloc[0].confirmed == 0

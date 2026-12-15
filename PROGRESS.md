@@ -1,6 +1,6 @@
 # Progress
 
-Updated: 2026-12-14. Rules: CLAUDE.md. Decisions: DECISIONS.md. Paper/review notes: notes/paper_notes.md.
+Updated: 2026-12-15. Rules: CLAUDE.md. Decisions: DECISIONS.md. Paper/review notes: notes/paper_notes.md.
 
 ## Goal
 
@@ -17,38 +17,26 @@ Revise and extend the IJIES paper (strategy A, see DECISIONS.md) using all downl
 
 ## Now
 
-- OVERNIGHT RUN (user, 2026-12-15 12:10): implement the confirmatory protocol TODOs, rerun clustering/recurrence after the queue, negative benchmark + quality + pairs, embedder re-embeds; commit locally per batch, no push. Backlog: docs/backlog.md. Brief: docs/overnight_brief.md. Batch A committed (f7bb2ed, c61ffa2). E1 (R1.9 runner-up + temporal-rule sensitivity, exploratory) and E2 (R1.2 gallery×calibration matrix) running. Batch B running (14:10): B4 GPU re-embeds QCFace, E, D restricted to 15/07 evening + X/Y/Z sessions (full corpus was ~7 h/model), then pairs + cluster agreement.
-
-- Extraction queue DONE 2026-12-15 14:22: 208/208 clips processed (203 ok, rest skipped as undecodable/empty), 208 rows in downloads/logs/index.csv.
-
-- Agents running (2026-12-15): S17 Fadhilla track-confirm baseline in analysis/replay; S18 QCFace preprocessing check (CPU).
-- Waiting on user: everything is on the review hub http://127.0.0.1:8890 (questions tab + labelling tab); old page 8897 still works (needed for the confirmatory test); a glance at the 7 negative false-attendance sheets downloads/results/negative/fa_sheet_*.jpg (are they class_1 students? my read: no); (a) names per row in downloads/results/gallery_source/inspect_id30_id18.jpg; (b) 17/07 evening sheets http://127.0.0.1:8896/ (python http.server on downloads/results/xsession_1707): ID 18 (21 tracks, cos up to 0.78) and ID 33 (cos 0.82) look like the same students to me; 44/377 good tracks ≥0.55. If confirmed, 17/07 evening is a partial-overlap session, not a clean negative.
+- OVERNIGHT RUN (user, 2026-12-15): work autonomously, commit locally per batch, never push. Self-made decisions: docs/backlog.md. Brief for agents: docs/overnight_brief.md.
+- M1 done (downloads/results/gallery_source/README_merge.md): merging ID 37 into 30 leaves B2/B3/B4 unchanged but breaks B0/B1/FAD on the 12 clean negatives (sessions with false attendance 0/1/0 → 12/12/9). Cause, seen on the crops: the 15 ID-37 crops are tops of heads / head-down / hand-covered faces and match any head-down face; their old medoid also removed 125 similar crops of other IDs. Size and sharpness do not separate them, so the gate must be pose-based.
+- Q1 (agent running): gallery pose gate on src07m, then negatives + pilot for all rules with and without the gate (includes the E1 rerun on src07m). Output downloads/results/gallery_gate/.
+- B4: one-pass re-embed Q,E,D running (log downloads/logs_emb_multi.out). 18:49: Q 58, E 12, D 12 logs. Resume after a session restart: `.venv/bin/python scripts/reembed.py --index downloads/logs/index.csv --embedder Q,E,D --device cuda --sessions 2025-07-15_evening 2025-07-10_morning 2025-07-15_morning 2025-07-17_morning 2025-07-10_afternoon 2025-07-17_afternoon 2025-07-11_afternoon 2025-07-16_afternoon`. Then: analysis.pairs on the same pairs, AdaFace track_cluster to a separate --out, cluster_agree.
+- Review hub: `.venv/bin/python tools/review_hub/server.py` → http://127.0.0.1:8890. It dies with the session; restart it. Questions answered by the user (58 of 59). No X/Y/Z labels.csv saved yet.
+- Waiting on user: X/Y/Z labelling on the hub; whether to adopt the gallery pose gate (show Q1 results); the main rule (see Next 1).
 
 ## Next
 
 Scope (user, 2026-12-15): >1 month, full plan. Decisions in DECISIONS.md "Paper strategy".
 
-1. The user checks downloads/results/gallery_source/inspect_id30_id18.jpg (gallery ID 30/6/37/18 vs the tracks accepted as 30/18) and says, per row, who it is. Findings so far: the tracks behind the ID 30 and ID 18 confirmations mostly have 0 labelled crops (crop labels cover ~41% of log rows), e.g. T07 track 4 (209 faces accepted as 30, 0 labelled) looks like gallery ID 30 to me; T07 tracks 2350/2927 are labelled ID 6 (97-100%) yet 125/102 faces were accepted as 30 (ID 6 vs 30 look alike); T06 track 588 has the timestamp overlay over the face. Likely label gaps plus some 6↔30 confusion; not settled until the user looks.
-2. The user labels X/Y/Z on the review page: `.venv/bin/python tools/label_clusters/server.py --port 8897` → http://127.0.0.1:8897 (autosaves downloads/labels/<class>/labels.csv). After the queue ends rerun `analysis/track_cluster.py` for X/Y/Z (existing labels are kept); distance cut 0.5 is untuned.
-3. When the queue ends: check whether 17/07 evening, 18/07 and 25/07 mornings recur in X/Y/Z (same recurrence check: good tracks, cos>0.55; script in scratchpad cropsrc/ss.py, move to analysis/).
-4. Write docs/confirmatory_protocol.md (enroll on first session, calibration = frozen paper B2 point + grid on X's 2nd session, test on later sessions, same- vs unseen-camera, leave-camera-out) and git tag it BEFORE running any X/Y/Z replay.
-5. Negative benchmark, analysis.quality, analysis.pairs on all logs; embedder re-embeds (A–I, QCFace) one GPU job at a time.
-6. The user annotates the 144-frame detection set with tools/annotate (declared not independent).
+1. When Q1 finishes: show the user B2 vs B4 n_min 2/3 vs FAD (and B2 + quality gate if approved) on pilot + negatives, and let them choose the main rule BEFORE the protocol tag. Preliminary (src07): clean-negative false attendances B2 6, B4 n_min=2 2, n_min=3 1, FAD hits=3 0; pilot confirmations over 4 splits (50 present): B2 49, B4 n_min=2/3 49, FAD hits=3 40. R1.9: at K=200 the runner-up is absent for 91% of accepted pilot faces (margin test nearly vacuous with 16 IDs); taking the runner-up from the whole gallery leaves negative FA at 6.
+2. Calibrate baseline thresholds on the 15/07 pilot (docs/baseline_thresholds.md) once the Q/E/D embeddings exist.
+3. Finish docs/confirmatory_protocol.md, then git tag it BEFORE any X/Y/Z replay.
+4. After the X/Y/Z labels are done: lock them (sha1) and run scripts/run_confirmatory.py.
+5. The user annotates the 144-frame detection set (declared not independent); move it into the review hub.
 
 ## Done (since last commit)
 
-- U1 review hub http://127.0.0.1:8890 (tools/review_hub, scripts/make_review_questions.py → downloads/review/questions.json, 59 questions; answers → downloads/review/answers.json; labelling tab writes downloads/labels/<class>/labels.csv). Headless screenshots of both tabs show images. Fixed blank-status labels being ignored (tests/test_label_status.py). `pytest tests` → 183 passed.
-
-- Label page fix (committed 68dcf2d): /api/state globbed the ~10k-file crop folder once per track (~130 s, page showed no images); now one listdir per request: X/Y/Z state in 0.08-0.09 s; headless Chromium screenshot shows thumbnails. Server restarted on 127.0.0.1:8897.
-
-- B3 (downloads/results/negative/README.md): clean negative benchmark, 12 sessions, 3.45M faces, class_1 gallery_src07: B0 0 FA; B1 1 FA; B2=B3=B4 10 accepted faces, 6 false attendances in 4/12 sessions (FPIR 2.9e-6); FAD 11 accepted, 0 FA. 17/07 evening reported apart: B2 3,469 accepted faces, 4 IDs confirmed (returning students likely). Quality: CAM_02 39% faces <32 px, CAM_07 1.7%. Pairs (aligned, ArcFace): TAR@FAR 1e-2/1e-3/1e-4 = 0.756/0.503/0.244, EER 0.100; pair lists in downloads/results/negative/pairs_arcface*/. B2's 6 FA contradict the paper's 0 on other-class clips. F2 sheets (downloads/results/negative/fa_sheet_*.jpg): to me all look like different people (occluded/head-down, 33-64 px, scores 0.623-0.661 just above tau, often no runner-up in top-200) → real false attendances from single-face confirmation; IDs 20 and 34 attract most.
-
-- B2 (full logs): recurrence (downloads/results/recurrence/) assigns no extra session: 17/07 evening best class_1 0.34, 18/07 morning best Z 0.33, 25/07 morning best class_1 0.28 → protocol §2 and CLASSES unchanged. Re-clustered (enroll ≥10 faces, test ≥5): X 2272 tracks/143 clusters (74 multi-session), Y 3264/201 (53), Z 2986/136 (59). No labels.csv existed yet; old clusters.csv backed up in scratchpad bk/.
-
-(committed bb886e1)
-
-- S16: docs/confirmatory_protocol.md draft (18 sections, 10 open questions in §18, 11 TODO scripts incl. student-cluster bootstrap in analysis/stats.py) + tests/test_confirmatory_protocol.py (doc vs code consistency); `pytest tests` → 125 passed. Not frozen: needs user answers + TODO scripts first.
-- S17: FAD rule (Fadhilla et al. 2026, Sistemasi 15(9), doi 10.32520/stmsi.v15i9.6918) in analysis/replay.py (--rule FAD --hits --sample_interval --fad_prototypes), notes/fadhilla_method.md, 5 tests; `pytest tests` → 121 passed. Synthetic only. Open for user: FAD tau (rec. 0.62), interval 5 s + 0 sensitivity, hits 3 (+2), prototypes vs full gallery (both), our tracker as approximation.
+- Nothing yet.
 
 ## Unverified
 

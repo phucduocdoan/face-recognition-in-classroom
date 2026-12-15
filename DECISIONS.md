@@ -4,6 +4,8 @@ Newest first within each area. One line each: the decision, why, date.
 
 ## Paper strategy
 
+- class_1 IDs 30 and 37 are the same student (user, 2026-12-15, review hub answers): merge 37 into 30 everywhere (gallery, track labels); the "ID 37 = non-enrolled latecomer" assumption was wrong. User answers in downloads/review/answers.json override crop-derived track labels for the tracks they cover (e.g. T07 track 2350, crop-labelled ID 6, is ID 30).
+- 17/07 evening: the user confirms IDs 18 and 33 (class_1) attend it; all other candidate matches are other people. (2026-12-15)
 - Ethics info (R2.7): the user skips it for now (2026-12-15); the response letter keeps it as a TODO for the authors.
 - All user reviews go through one local web app (review hub, 127.0.0.1) with the questions, images and answer inputs built in; the cluster labelling page is redesigned to one cluster at a time with plain Vietnamese instructions (user: the old page was too hard). (2026-12-15)
 - Batch B (user, 2026-12-15 14:08): run autonomously (commit local, no push, backlog); order: recurrence + re-cluster X/Y/Z first so labelling can start, then negative benchmark/quality/pairs (CPU) alongside GPU re-embeds of QCFace, AdaFace (E) and ArcFace R100 (D) only; build a sheet of 17/07-evening tracks matching class_1 students for the user to confirm (possible cross-session test for class_1).

@@ -180,6 +180,17 @@ def clean(embs, labels, paths, dup_thr=0.8, outlier_thr=0.2, max_per_id=1000, mi
     return man, pd.DataFrame(counts), cnt_id
 
 
+def parse_merge(text):
+    """'37:30,5:6' -> {'37': '30', '5': '6'} (label map; empty string -> {})."""
+    out = {}
+    for item in [x for x in str(text or '').split(',') if x.strip()]:
+        src, _, dst = item.partition(':')
+        if not src.strip() or not dst.strip():
+            raise SystemExit(f'bad --merge item {item!r}, expected SRC:DST')
+        out[src.strip()] = dst.strip()
+    return out
+
+
 def read_list(list_path, gallery_dir):
     """Reads the crop list; returns (paths as given, labels = parent folder names)."""
     paths = [p.strip() for p in Path(list_path).read_text().splitlines() if p.strip()]
@@ -226,6 +237,7 @@ def main(argv=None):
     ap.add_argument('--mislabel_abs', type=float, default=0.3)
     ap.add_argument('--mislabel_pct', type=float, default=2.0)
     ap.add_argument('--symlink', action='store_true', help='also write kept_<version>/ symlinks')
+    ap.add_argument('--merge', default='', help='label map applied before cleaning, e.g. 37:30 (comma list)')
     a = ap.parse_args(argv)
     out = Path(a.out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -245,13 +257,15 @@ def main(argv=None):
         raise SystemExit('give --embeddings and --list, or --compute')
     if len(set(paths)) != len(paths):
         raise SystemExit('duplicate paths in list')
+    mp = parse_merge(a.merge)
+    labels = [mp.get(l, l) for l in labels]
     kw = dict(dup_thr=a.dup_thr, outlier_thr=a.outlier_thr, max_per_id=a.max_per_id,
               mislabel_abs=a.mislabel_abs, mislabel_pct=a.mislabel_pct)
     man, counts, cnt_id = clean(embs, labels, paths, **kw)
     man.to_csv(out / f'manifest_{a.version}.csv', index=False, float_format='%.5f')
     counts.to_csv(out / f'step_counts_{a.version}.csv', index=False)
     cnt_id.to_csv(out / f'step_counts_per_id_{a.version}.csv', index=False)
-    params = dict(version=a.version, gallery_dir=str(gdir), n_input=len(paths), **kw,
+    params = dict(version=a.version, gallery_dir=str(gdir), n_input=len(paths), **kw, merge=mp,
                   embeddings_sha1=hashlib.sha1(np.ascontiguousarray(embs).tobytes()).hexdigest())
     (out / f'params_{a.version}.json').write_text(json.dumps(params, indent=1))
     if a.symlink:

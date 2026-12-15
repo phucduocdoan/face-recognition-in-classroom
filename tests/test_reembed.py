@@ -171,3 +171,56 @@ def test_batch_one_graph_is_looped():
     e.model, e.fixed_one, e.device, e.dim, e.seconds, e.count = Model(), True, "cpu", None, 0.0, 0
     out = e.embed([np.zeros((112, 112, 3), np.uint8)] * 5)
     assert out.shape == (5, 128) and e.dim == 128
+
+
+class FakeEmbedder2(FakeEmbedder):
+    """A second model: embedding = one-hot at the opposite index."""
+
+    tag = "fake2"
+
+    def embed(self, faces):
+        out = super().embed(faces)
+        return out[:, ::-1].copy() + 0.5
+
+
+def _run(tmp_path, targets):
+    return reembed.reembed_log_multi(
+        tmp_path / "logs" / "day", "C", tmp_path / "v.avi", targets, FakeAligner(), log=lambda *a: None
+    )
+
+
+def test_multi_equals_separate_runs(tmp_path):
+    make_video(tmp_path / "v.avi")
+    make_log(tmp_path / "logs" / "day")
+    (tmp_path / "m.onnx").write_bytes(b"abc")
+    e1, e2 = FakeEmbedder(tmp_path / "m.onnx"), FakeEmbedder2(tmp_path / "m.onnx")
+    _run(tmp_path, [(e1, tmp_path / "multi1"), (e2, tmp_path / "multi2")])
+    _run(tmp_path, [(FakeEmbedder(tmp_path / "m.onnx"), tmp_path / "sep1")])
+    _run(tmp_path, [(FakeEmbedder2(tmp_path / "m.onnx"), tmp_path / "sep2")])
+    for a, b in [("multi1", "sep1"), ("multi2", "sep2")]:
+        assert np.array_equal(np.load(tmp_path / a / "C.npy"), np.load(tmp_path / b / "C.npy"))
+        ma, mb = (json.loads((tmp_path / d / "C.json").read_text()) for d in (a, b))
+        assert ma["embedder"] == mb["embedder"] and ma["dims"] == mb["dims"]
+
+
+def test_multi_only_runs_missing_models(tmp_path):
+    make_video(tmp_path / "v.avi")
+    make_log(tmp_path / "logs" / "day")
+    (tmp_path / "m.onnx").write_bytes(b"abc")
+    e1, e2 = FakeEmbedder(tmp_path / "m.onnx"), FakeEmbedder2(tmp_path / "m.onnx")
+    _run(tmp_path, [(e1, tmp_path / "o1")])
+    before = (tmp_path / "o1" / "C.json").read_text()
+    e1.count = 0
+    res = _run(tmp_path, [(e1, tmp_path / "o1"), (e2, tmp_path / "o2")])
+    assert res[0] is None and res[1] is not None
+    assert e1.count == 0 and e2.count == 5  # first model not run again
+    assert (tmp_path / "o1" / "C.json").read_text() == before
+    assert (tmp_path / "o2" / "C.json").exists()
+    # everything done: no video needed
+    (tmp_path / "v.avi").unlink()
+    assert _run(tmp_path, [(e1, tmp_path / "o1"), (e2, tmp_path / "o2")]) == [None, None]
+
+
+def test_select_jobs_follows_session_order():
+    idx = pd.DataFrame({"log_dir": ["d/s1", "d/s2", "d/s1"], "class_label": "X", "camera": list("abc")})
+    assert list(reembed.select_jobs(idx, ["s2", "s1"]).camera) == ["b", "a", "c"]
