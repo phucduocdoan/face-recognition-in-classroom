@@ -117,3 +117,40 @@ def test_cli_gate(tmp_path):
     man = pd.read_csv(tmp_path / 'o' / 'manifest_g.csv')
     assert (man.dropped_step == 'pose').sum() == 5
     assert 'pose_min_height' in (tmp_path / 'o' / 'params_g.json').read_text()
+
+
+class _StubModel:
+    def __init__(self):
+        self.seen = []
+
+    def detect(self, crop, max_num=1):
+        self.seen.append(float(crop.mean()))
+        if crop.mean() > 100:  # bright frames: no face
+            return np.zeros((0, 5)), None
+        return np.array([[0, 0, 1, 1, 0.9]]), FRONT[None].astype(np.float32)
+
+
+class _StubAligner:
+    margin = 0.3
+
+    def __init__(self):
+        self.model = _StubModel()
+
+
+def test_video_landmarks_reads_the_logged_frames(tmp_path):
+    import cv2
+    path = str(tmp_path / 'v.avi')
+    w = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*'MJPG'), 5, (64, 64))
+    for n in range(1, 9):  # frame n has grey level 20 n
+        w.write(np.full((64, 64, 3), 20 * n, np.uint8))
+    w.release()
+    rows = pd.DataFrame(dict(path=['a', 'b', 'c'], frame=[6, 2, 2], x1=10., y1=10., x2=40., y2=40.))
+    al = _StubAligner()
+    t = fp.video_landmarks(path, rows, aligner=al, log_every=0)
+    assert list(t.path) == ['a', 'b', 'c'] and list(t.detected) == [0, 1, 1]  # frame 6 is bright (120)
+    assert list(t.columns) == fp.TABLE_COLS and np.isclose(t.score[1], 0.9)
+    assert fp.usable_mask(t, 0.3, 1.0, 0.45, 2.5).tolist() == [False, True, True]
+    assert abs(al.model.seen[0] - 40) < 6 and abs(al.model.seen[1] - 40) < 6 and abs(al.model.seen[2] - 120) < 6
+    import pytest
+    with pytest.raises(SystemExit, match='decoding stopped'):
+        fp.video_landmarks(path, rows.assign(frame=[9, 2, 2]), aligner=_StubAligner(), log_every=0)

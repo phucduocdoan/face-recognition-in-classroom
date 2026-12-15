@@ -9,6 +9,8 @@ Pseudo-path <identity>/<camera>__<track_id>__<row:06d>; the list is written in s
       --out_dir downloads/confirmatory/X/gallery_src [--exclude_serial F90136126 ...] [--emb_root DIR]
   Writes embeddings.npy (float32), list.txt, faces.csv, summary.csv, removed_identities.txt (identities
   that lose all their faces to --exclude_serial; leave-camera-out roster).
+  --landmarks: also landmarks.csv, the SCRFD landmarks of every source face found in its video frame
+  (same crop and margin as extract.py), the input of clean_gallery --pose_csv (the optional pose gate).
 Step 2: scripts/clean_gallery.py (unchanged).
 Step 3 (index): kept rows of the manifest -> FAISS inner-product index + labels.pkl.
   python scripts/build_track_gallery.py --class X --from_manifest <dir>/manifest_v1.csv --out_dir <dir>
@@ -81,14 +83,32 @@ def source_faces(labels, logs, enroll_session, clips, exclude_serials=(), emb_ro
         for i in np.flatnonzero(ok.to_numpy()):
             t = int(faces.track_id[i])
             rows.append(dict(path=f'{ident[t]}/{camera}__{t}__{i:06d}', identity=ident[t],
-                             camera=camera, serial=serial, track_id=t, row=int(i)))
+                             camera=camera, serial=serial, track_id=t, row=int(i), frame=int(faces.frame[i]),
+                             x1=float(faces.x1[i]), y1=float(faces.y1[i]), x2=float(faces.x2[i]),
+                             y2=float(faces.y2[i])))
             embs.append(emb[i])
     if not rows:
         return np.zeros((0, 512), np.float32), pd.DataFrame(
-            columns=['path', 'identity', 'camera', 'serial', 'track_id', 'row'])
+            columns=['path', 'identity', 'camera', 'serial', 'track_id', 'row', 'frame', 'x1', 'y1', 'x2', 'y2'])
     df = pd.DataFrame(rows)
     order = np.argsort(df.path.to_numpy(), kind='stable')
     return np.asarray(embs, np.float32)[order], df.iloc[order].reset_index(drop=True)
+
+
+def source_landmarks(faces, clips, session, aligner=None):
+    """SCRFD landmark table (scripts/face_pose.py TABLE_COLS) of the source faces, read from the source
+    videos: the logs keep only aligned and norm, and tracks have no crop images. The pose gate of
+    clean_gallery (--pose_csv) uses it."""
+    import face_pose
+    frames = []
+    for camera, g in faces.groupby('camera'):
+        video = Path(clips[(session, camera)]['video_path'])
+        video = video if video.is_absolute() else ROOT / video
+        if not video.exists():
+            raise SystemExit(f'source video of {camera} not found: {video}')
+        print(f'landmarks {camera}: {len(g)} faces', flush=True)
+        frames.append(face_pose.video_landmarks(video, g[['path', 'frame', 'x1', 'y1', 'x2', 'y2']], aligner=aligner))
+    return pd.concat(frames, ignore_index=True).set_index('path').loc[faces.path].reset_index()
 
 
 def build_source(a):
@@ -104,6 +124,16 @@ def build_source(a):
     np.save(out / 'embeddings.npy', emb)
     (out / 'list.txt').write_text('\n'.join(faces.path) + '\n')
     faces.to_csv(out / 'faces.csv', index=False)
+    if a.landmarks:
+        source_landmarks(faces, clips, a.enroll_session).to_csv(out / 'landmarks.csv', index=False,
+                                                                 float_format='%.3f')
+    elif a.landmarks_csv:  # a table computed before (same faces: same paths); the pose gate reads it
+        tab = pd.read_csv(a.landmarks_csv)
+        miss = set(faces.path) - set(tab.path)
+        if miss:
+            raise SystemExit(f'{a.landmarks_csv} lacks {len(miss)} source faces, e.g. {sorted(miss)[0]}')
+        tab.set_index('path').loc[faces.path].reset_index().to_csv(out / 'landmarks.csv', index=False,
+                                                                     float_format='%.3f')
     summ = faces.groupby(['identity', 'serial']).size().rename('faces').reset_index()
     summ.to_csv(out / 'summary.csv', index=False)
     enrolled = set(labels[labels.labelled & (labels.log_dir == a.enroll_session)].identity.str.strip())
@@ -155,6 +185,9 @@ def main(argv=None):
     ap.add_argument('--emb_root', help='other embedder: <emb_root>/<session>/<camera>.npy')
     ap.add_argument('--min_width', type=float, default=40)
     ap.add_argument('--min_norm', type=float, default=20)
+    ap.add_argument('--landmarks', action='store_true',
+                    help='also write landmarks.csv (SCRFD on the source video frames) for the pose gate of clean_gallery')
+    ap.add_argument('--landmarks_csv', help='use this landmark table (e.g. of the embedder-A run) instead of --landmarks')
     ap.add_argument('--from_manifest', help='manifest_<version>.csv of clean_gallery: write index.faiss')
     ap.add_argument('--src_dir', help='with --from_manifest: folder of embeddings.npy and list.txt')
     a = ap.parse_args(argv)

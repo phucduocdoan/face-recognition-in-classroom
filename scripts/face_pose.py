@@ -23,6 +23,8 @@ import pandas as pd
 
 KPS_COLS = [f'{n}{a}' for n in ('le', 're', 'no', 'lm', 'rm') for a in ('x', 'y')]
 TABLE_COLS = ['path', 'detected', 'score', *KPS_COLS]
+# Gate values chosen from montages before any replay (downloads/results/gallery_gate/THRESHOLD_DECISION.md).
+GATE_MAIN = dict(min_score=0.30, max_yaw=1.0, min_height=0.45, max_height=2.5)
 
 
 def pose_features(kps):
@@ -74,6 +76,49 @@ def landmark_table(gallery_dir, paths, device='cpu', log_every=2000):
         if log_every and (n + 1) % log_every == 0:
             print(f'{n + 1}/{len(paths)}', flush=True)
     return pd.DataFrame(rows, columns=TABLE_COLS)
+
+
+def video_landmarks(video, rows, device='cpu', aligner=None, log_every=2000):
+    """SCRFD landmarks of faces in the source video, as core.aligner.FaceAligner.align finds them in
+    extract.py: crop_with_margin(frame, box, margin) then model.detect(max_num=1). Needed for tracks,
+    which have no crop images.
+
+    rows: DataFrame with frame (1-based, as in the extract logs: the n-th frame read), x1, y1, x2, y2
+    and path. Returns a table in TABLE_COLS order of rows. The video is decoded once in order; a
+    frame that cannot be read raises (a missing frame must not look like a failed detection).
+    """
+    import cv2
+    from core.aligner import FaceAligner, crop_with_margin
+    al = aligner or FaceAligner(enabled=True, device=device)
+    rows = rows.reset_index(drop=True)
+    by_frame = {}
+    for i, f in enumerate(rows['frame'].astype(int)):
+        by_frame.setdefault(f, []).append(i)
+    out = [None] * len(rows)
+    cap = cv2.VideoCapture(str(video))
+    if not cap.isOpened():
+        raise SystemExit(f'cannot open {video}')
+    last, done = max(by_frame), 0
+    for n in range(1, last + 1):
+        if not cap.grab():
+            raise SystemExit(f'{video}: decoding stopped at frame {n}, frame {last} needed')
+        if n not in by_frame:
+            continue
+        ok, img = cap.retrieve()
+        if not ok:
+            raise SystemExit(f'{video}: frame {n} not readable')
+        for i in by_frame[n]:
+            r = dict(path=rows.path[i], detected=0, score=np.nan, **{c: np.nan for c in KPS_COLS})
+            box = rows.loc[i, ['x1', 'y1', 'x2', 'y2']].to_numpy(float)
+            bb, kpss = al.model.detect(crop_with_margin(img, box, al.margin), max_num=1)
+            if kpss is not None and len(kpss) > 0:
+                r.update(detected=1, score=float(bb[0, 4]), **dict(zip(KPS_COLS, kpss[0].reshape(-1))))
+            out[i] = r
+            done += 1
+            if log_every and done % log_every == 0:
+                print(f'{done}/{len(rows)} faces', flush=True)
+    cap.release()
+    return pd.DataFrame(out, columns=TABLE_COLS)
 
 
 def main(argv=None):

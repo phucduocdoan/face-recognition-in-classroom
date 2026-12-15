@@ -2,21 +2,46 @@
 
 Status: DRAFT. To be frozen with the git tag `confirmatory-protocol-v1` before any X/Y/Z replay result is computed. After the tag, any change is a deviation (section 15), never an edit of the earlier text.
 
+PENDING USER APPROVAL: two choices in this draft are provisional and not yet approved by the user: (a) the gallery pose gate (section 9) and (b) the primary rule B4 with n_min 3 (section 10). Section 1a says how they were chosen. If the user decides otherwise, sections 1, 1a, 9, 10, 11, 12, 13, 14 and 17 are edited before the tag and nothing else changes. There is no tag yet.
+
 Source of the decisions: DECISIONS.md, "Paper strategy" (2026-12-15). Review points answered: R1.1, R2.1 (new frozen evaluation), R2.2 (clustered statistics), R2.4 (baselines), R2.5 (what "present" means), R2.6 (same camera vs unseen camera), R1.10 (label bias), R1.7 (two outcomes).
 
 All numbers below are written down before any result exists. If something is not written here, it is decided by the rule in section 15, not by looking at results.
 
 ## 1. Question and claim
 
-Question: does the frozen paper operating point (B2: tau 0.62, delta 0.20, rho 0.8, K 200) take attendance correctly in a later session of the same class, with a gallery built from a first session only and no recalibration?
+Question: does the primary rule (PENDING USER APPROVAL: B4 with tau 0.62, delta 0.20, rho 0.8, K 200, n_min 3, min_gap 0, preset conf_b4_n3) on a pose-gated gallery (PENDING USER APPROVAL, section 9) take attendance correctly in a later session of the same class, with a gallery built from a first session only and no recalibration? The paper rule B2 (the same tau, delta, rho, K, confirming on the first accepted face) and the Fadhilla et al. rule with hits 3 are reported next to it in every table; B0, B1, B3 and B4 with n_min 1 are secondary.
 
 The test is descriptive. There is no pass/fail threshold and no hypothesis test. Every number in sections 11 and 12 is reported, including bad ones.
 
 The 15/07 evening session (class_1, the paper) is the pilot. It is exploratory and is not part of this test.
 
+## 1a. How the primary rule and the gate were chosen (PENDING USER APPROVAL)
+
+Plain statement, to be repeated in the paper. Both choices were made after seeing results on class_1, not before:
+
+- The class_1 pilot (15/07 evening, 51 present students over the calibration clip and T07, T06, T02) and
+- the class_1-gallery negatives: the class_1 gallery replayed against 12 other sessions (3,446,672 faces) in which no class_1 student should be confirmed. These 12 sessions include the X, Y and Z sessions of section 2 (10/07 morning and afternoon, 11/07 afternoon, 15/07 morning, 16/07 afternoon, 17/07 morning and afternoon), used there only as non-matching probes against the class_1 gallery.
+
+No result of an X, Y or Z session against an X, Y or Z gallery has been computed, and none is computed before both tags (section 15). The X/Y/Z labels do not exist yet.
+
+What was seen (downloads/results/gallery_gate/README.md; false attendance = identities confirmed in the 12 negative sessions; ungated gallery -> gated gallery, same crops):
+
+| Rule | false attendances, 12 negatives, ungated | gated | pilot: confirmed / identity-correct / missed, 51 present, gated |
+|---|---|---|---|
+| B0 | 81 | 0 | 38 / 27 / 13 |
+| B1 | 29 | 0 | 46 / 36 / 6 |
+| B2 (paper rule) | 6 | 11 | 49 / 36 / 3 |
+| B4 n_min 3, gap 0 | 1 | 1 | 49 / 36 / 3 |
+| FAD hits 3 | 20 | 0 | 41 / 36 / 10 |
+
+Reasoning, as it happened: the gate removes the hub crops (tops of heads, covered faces) that made B0, B1 and FAD confirm strangers (81, 29, 20 false attendances to 0). It does not help B2: with the gate B2 gets worse (6 to 11), because freed gallery slots let a few other crops of one identity become a new hub, and a single accepted face is enough for B2 to confirm. Asking for three accepted faces (B4 n_min 3) kept the pilot result of B2 and had 1 false attendance in both galleries, but not the same one. Without the gate the single case is ID 34 on 11/07 morning, who the user says really is there, so 0 real errors; with the gate the single case is a real error. The gate also decides 17/07 evening: without it B4 n_min 3 falsely confirms ID 30 (only IDs 18 and 33 attend), with it no false ID. So the gate helps B0, B1, FAD and 17/07 evening, and for B4 n_min 3 on the 12 negatives it is neutral to slightly worse (0 against 1 real error). These are single cases and not significant. So the gate and n_min 3 were picked as the pair that does well on this data. That makes the pair tuned to class_1 data and to the other classes' faces as strangers; the X/Y/Z test is confirmatory for these two choices only in the sense that no X/Y/Z own-gallery result was seen. The gate values (score 0.30, |yaw| 1.0, height 0.45 to 2.5) were fixed from crop montages before any replay, with a loose and a strict variant fixed at the same time; all three were replayed and the middle one was the one named "main" beforehand. The counts are single digits and are not significant.
+
+Alternatives that stay reported (not primary): B2 on the gated gallery, B2 on the ungated gallery (sensitivity run, section 16), FAD hits 3, B0, B1, B3.
+
 ## 2. Classes, sessions and roles
 
-Classes were found by track recurrence (good tracks, cosine > 0.55; 71-92% recurrence for X, Y, Z; class_1 recurs nowhere, max 27%). Session names are the log directories under downloads/logs/.
+Classes were found by track recurrence (good tracks, cosine > 0.55; 71-92% recurrence for X, Y, Z; class_1 recurs nowhere: at most 0.34 with any session, see section 3). Session names are the log directories under downloads/logs/.
 
 | Class | Enroll session (gallery only) | Test sessions |
 |---|---|---|
@@ -27,7 +52,7 @@ Classes were found by track recurrence (good tracks, cosine > 0.55; 71-92% recur
 Rules:
 
 - An enroll session is never scored. A test session is never used for the gallery, for thresholds or for any choice.
-- Extra sessions: 2025-07-17_evening, 2025-07-18_morning, 2025-07-25_morning. Each is added to a class as a test session only if the recurrence check (section 3) assigns it, and only before the freeze tag. After the tag the list above is fixed. A session that is not assigned is not used in the confirmatory test.
+- Extra sessions: 2025-07-17_evening, 2025-07-18_morning, 2025-07-25_morning. The recurrence check (section 3) is done and assigned none of them to a class, so they are not used in the confirmatory test. The list above is fixed (changes only before the tag).
 - Roll-call clips (index.csv roll_call = true, "_diem_danh") are not used, neither for enrolling nor for testing (DECISIONS.md, Data).
 - All other clips of a session are used, from all cameras, including clips that decode only partly (the log is whatever the extraction wrote) and clips from cameras with no serial (UNIDENTIFIED). Clips with a missing .csv/.npy/.json are listed in the lock file and skipped.
 - Camera inventory (index.csv, 2026-12-15, extraction still running, so it may grow). Serials F90136076 = CAM_02, F90136126 = CAM_03, F90136119 = CAM_06, FY3407255 = CAM_07, FK4135332 = CAM_05, F90136073 = unnamed.
@@ -46,19 +71,20 @@ Table 1 of the paper reports the final counts (clips, minutes, faces, tracks, la
 
 ## 3. Recurrence check for the extra sessions
 
-Run once, after the extraction queue ends and before the freeze tag. Command (analysis/recurrence.py, moved from the scratchpad script cropsrc/ss.py):
+DONE (output downloads/results/recurrence/recurrence_assignment.csv and recurrence_matrix.csv; code analysis/recurrence.py). Result: the four test sessions of section 2 recur with their class (15/07 morning 0.84 with X, 17/07 morning 0.92 with X, 17/07 afternoon 0.79 with Y, 16/07 afternoon 0.92 with Z; every other class at most 0.30). None of the extra sessions joins a class: 17/07 evening 0.34 (class_1; the user says only IDs 18 and 33 attend it), 18/07 morning 0.33 (Z), 25/07 morning 0.28 (class_1), all below 0.60. No session joins, so section 2 is unchanged. The command that was run:
 
     CUDA_VISIBLE_DEVICES= .venv/bin/python -m analysis.recurrence --logs downloads/logs --sessions 2025-07-17_evening 2025-07-18_morning 2025-07-25_morning --classes X Y Z class_1 --min_cos 0.55
 
-Definitions: a good track is one of analysis/track_cluster.py good_tracks (aligned, box width >= 40 px, norm > 20, >= 10 faces). Recurrence of session S with class c = share of S's good tracks whose best cosine (track mean embedding) to a good track of c's enroll session is > 0.55.
+Definitions (as run): a good track is one of analysis/track_cluster.py good_tracks (aligned, box width >= 40 px, norm > 20, >= 10 faces). Recurrence of session S with class c = share of S's good tracks whose best cosine (track mean embedding) to a good track of c's enroll session is > 0.55.
 
-Assignment rule (fixed here): S joins class c if recurrence(S, c) >= 0.60 and recurrence(S, c') <= 0.30 for every other class c' (class_1 included; 0.30 is just above the 27% maximum seen for non-recurring pairs). Otherwise S is not assigned. The result table is saved in docs/confirmatory_recurrence.md (counts only) and the sessions of section 2 are edited before the tag.
+Assignment rule (fixed here): S joins class c if recurrence(S, c) >= 0.60 and recurrence(S, c') <= 0.30 for every other class c' (class_1 included). The rule is fixed as written. Reason for 0.30, corrected: it was set from the first partial look (maximum 27%); the full-log values (section 3) go up to 0.34 for non-matching pairs (17/07 evening with class_1, where the user confirms IDs 18 and 33 attend; 18/07 morning 0.33 with Z; 25/07 morning 0.28 with class_1), so 0.30 is not a clean separator for those sessions, and none of them is assigned to a class. Otherwise S is not assigned. The result table is kept in downloads/results/recurrence/ (counts only).
 
 ## 4. Data fixed before the test
 
 - Logs: downloads/logs/<session>/<clip>.csv/.npy/.json written by extract.py (detector, aligner, buffalo_l ArcFace "A", frame_skip_recognition and det_conf as stored in each .json). Faces without 5 landmarks (aligned = 0) are dropped in replay, as in the paper (no --keep_unaligned).
 - The sha1 of every log file, of index.csv, of labels.csv and of each gallery file is recorded in docs/confirmatory_locks.sha1 (section 15). The git commit of extract.py/core at extraction time is recorded in the same file.
 - Computation is on CPU only (CUDA_VISIBLE_DEVICES=).
+- The source videos named in index.csv (video_path) are read for the gate landmarks; their sha1 is recorded with the logs.
 
 ## 5. Labelling
 
@@ -128,16 +154,18 @@ analysis/replay.py gives confirmations per identity. Which track caused a confir
 
 One gallery per class, built from the enroll session only. No frame of a test session, of another class or of class_1 enters it.
 
-Content: every face of every labelled track of the enroll session (empty status, non-empty identity), from all cameras including UNIDENTIFIED clips. Face filter, the same as the good-track filter: aligned = 1, box width >= 40 px, norm > 20. Embeddings are the log embeddings of buffalo_l (same pipeline as the queries). Pseudo-paths are <identity>/<camera>__<track_id>__<row:06d>, so the sorted order is by identity, clip, track and row (the order that step 1 of the cleaning uses).
+Content: every face of every labelled track of the enroll session (empty status, non-empty identity), from all cameras including UNIDENTIFIED clips. Face filter, the same as the good-track filter: aligned = 1, box width >= 40 px, norm > 20. Pose gate (PENDING USER APPROVAL, section 1a): after that filter, a face enters the cleaning only if SCRFD finds landmarks in its source video frame with score >= 0.30, |yaw| <= 1.0 and 0.45 <= height <= 2.5 (scripts/face_pose.py: yaw = nose offset along the eye axis / eye distance; height = eye-to-mouth distance / eye distance; GATE_MAIN). It is step 0 of scripts/clean_gallery.py (--pose_csv), applied to gallery faces only, never to probe faces. The enroll tracks have no crop images, so build_track_gallery.py --landmarks runs the repo aligner's SCRFD on the source frame exactly as extract.py does (core.aligner crop_with_margin around the logged box, margin 0.3, max_num 1) and writes landmarks.csv; leave-camera-out galleries reuse that table.
+
+What the gate still removes after aligned = 1 (class_1, 15/07 evening, measured 2026-12-16 on three gallery clips, 3000 random faces each that pass the filter; downloads/results/gallery_gate_frames/): 827 of 9000 (9.2%; 4.6, 9.2 and 13.8% per clip; 20.5% on one test clip, CAM_02). Only 4 of the 827 are missing landmarks; 823 fail on geometry (|yaw| > 1: 415, height > 2.5: 778, height < 0.45: 35, overlapping). Recomputed detection agrees with the logs: of 14,330 sampled aligned = 1 faces, 11 (0.08%) had no landmarks now; of 1,150 aligned = 0 faces, 10 (0.9%) found some now (CPU against GPU numerics). So the landmark-failure part of the gate, which was what separated the hub crops in the crop-based class_1 gallery (14% of its crops had no landmarks in the tight crops), is already implied by aligned = 1 for a track gallery. What is left is a geometry-only gate that removes about 9% (4.6 to 13.8% on the gallery clips), whose effect on hubs and on recognition was not tested: the class_1 gate results of section 1a were obtained with crop-based landmarks, not with this variant. Recommendation to the user: the simplest honest option is no gate (aligned = 1 is the gate), primary rule B4 n_min 3 unchanged (it had 1 false attendance without the gate against 6 for B2). The gate stays in this draft only because the user's provisional choice was to include it; run_confirmatory.py runs it by default and --no_pose_gate (own --out_root) gives the other variant. Embeddings are the log embeddings of buffalo_l (same pipeline as the queries). Pseudo-paths are <identity>/<camera>__<track_id>__<row:06d>, so the sorted order is by identity, clip, track and row (the order that step 1 of the cleaning uses).
 
 Cleaning: scripts/clean_gallery.py with the current defaults, never changed for the test: dup_thr 0.8, outlier_thr 0.2, max_per_id 1000, mislabel_abs 0.3, mislabel_pct 2.0 (steps: dedup, outlier, cap by farthest-point sampling, mislabel by medoid). No randomness.
 
 Commands, for class X (Y and Z the same with the class letter and enroll session changed):
 
-    # 1. scripts/build_track_gallery.py: faces of the labelled enroll tracks -> embeddings + list
-    CUDA_VISIBLE_DEVICES= .venv/bin/python scripts/build_track_gallery.py --class X --labels downloads/labels/X/labels.csv --logs downloads/logs --enroll_session 2025-07-10_morning --index downloads/logs/index.csv --out_dir downloads/confirmatory/X/gallery_src
+    # 1. scripts/build_track_gallery.py: faces of the labelled enroll tracks -> embeddings + list (+ landmarks.csv for the gate)
+    CUDA_VISIBLE_DEVICES= .venv/bin/python scripts/build_track_gallery.py --landmarks --class X --labels downloads/labels/X/labels.csv --logs downloads/logs --enroll_session 2025-07-10_morning --index downloads/logs/index.csv --out_dir downloads/confirmatory/X/gallery_src
     # 2. cleaning (exists)
-    CUDA_VISIBLE_DEVICES= .venv/bin/python scripts/clean_gallery.py --gallery_dir downloads/confirmatory/X/gallery_src --embeddings downloads/confirmatory/X/gallery_src/embeddings.npy --list downloads/confirmatory/X/gallery_src/list.txt --out_dir downloads/confirmatory/X/gallery_full --version v1 --dup_thr 0.8 --outlier_thr 0.2 --max_per_id 1000 --mislabel_abs 0.3 --mislabel_pct 2.0
+    CUDA_VISIBLE_DEVICES= .venv/bin/python scripts/clean_gallery.py --gallery_dir downloads/confirmatory/X/gallery_src --embeddings downloads/confirmatory/X/gallery_src/embeddings.npy --list downloads/confirmatory/X/gallery_src/list.txt --out_dir downloads/confirmatory/X/gallery_full --version v1 --dup_thr 0.8 --outlier_thr 0.2 --max_per_id 1000 --mislabel_abs 0.3 --mislabel_pct 2.0 --pose_csv downloads/confirmatory/X/gallery_src/landmarks.csv --pose_min_score 0.3 --pose_max_yaw 1 --pose_min_height 0.45 --pose_max_height 2.5
     # 3. kept rows of manifest_v1.csv -> FAISS inner-product index (analysis.replay.Gallery.from_arrays) + labels.pkl
     CUDA_VISIBLE_DEVICES= .venv/bin/python scripts/build_track_gallery.py --class X --from_manifest downloads/confirmatory/X/gallery_full/manifest_v1.csv --out_dir downloads/confirmatory/X/gallery_full
 
@@ -147,7 +175,9 @@ The gallery is built after the labels-locked tag and before the first replay. It
 
 ## 10. Decision rule and presets
 
-Primary: preset paper_b2 of config/settings.py PRESETS: rule B2, tau 0.62, delta 0.20, rho 0.8, top_k 200, with the online defaults n_min 1 and min_gap 0 (confirm on the first accepted face). No recalibration, no grid on X/Y/Z for any reported primary or secondary number.
+Primary (PENDING USER APPROVAL, section 1a): preset conf_b4_n3 of config/settings.py PRESETS: rule B4, tau 0.62, delta 0.20, rho 0.8, top_k 200, n_min 3, min_gap 0 (a student is confirmed by 3 accepted faces, no minimum gap between them; the B2 decision per face, so the face-level acceptance is the paper's). No recalibration, no grid on X/Y/Z for any reported primary or secondary number.
+
+Reported next to the primary rule in every table (the "headline set", run_confirmatory.py --set primary): the paper rule B2 (preset paper_b2, confirm on the first accepted face) and the Fadhilla et al. rule with hits 3 and sample interval 5 s (section 14).
 
 Secondary, all from config/settings.py PRESETS with their own frozen parameters:
 
@@ -155,31 +185,34 @@ Secondary, all from config/settings.py PRESETS with their own frozen parameters:
 |---|---|---|---|---|---|---|
 | paper_b0 | B0 | 0.74 | 0 | 0 | 200 | |
 | paper_b1 | B1 | 0.70 | 0.16 | 0 | 200 | |
-| paper_b2 | B2 | 0.62 | 0.20 | 0.8 | 200 | primary |
+| paper_b2 | B2 | 0.62 | 0.20 | 0.8 | 200 | the paper rule, reported next to the primary |
 | paper_b3 | B3 | 0.62 | 0.20 | 0.8 | 200 | d_min 1.0 s |
 | paper_b4 | B4 | 0.62 | 0.20 | 0.8 | 200 | n_min 1, min_gap 0 (equals B2 by construction; reported as a check) |
+| conf_b4_n3 | B4 | 0.62 | 0.20 | 0.8 | 200 | n_min 3, min_gap 0: PRIMARY, pending user approval |
+
+The face-level decision (tau, delta, rho, K) is the same in B2, paper_b4 and conf_b4_n3; only the number of accepted faces that confirm differs, so the three share the same accepted faces and the per-face rates of section 12.2 are identical for them. The Fadhilla rule (FAD) is run with hits 3 and 2, sample interval 5 s and 0 s, with and without prototypes; hits 3 / 5 s / no prototypes is the one next to the primary.
 
 Confirmation is per session over the union of cameras (log time + offset_sec), as in analysis/replay.py. Clip start times give offset_sec relative to the earliest clip of the session; time to confirm is seconds of video time from that start (clips are not contiguous, so it is a lower bound on lecture time). Decision code is not changed after the tag; the tag records the commit.
 
-Exploratory only (never primary): recalibration on the second session of X (grid of the paper: tau 0.30-0.80, delta 0-0.20 step 0.02, rho 0-1.0 step 0.2, d_min 1-..., objective of the paper: no false attendance in the calibration checks, then highest recall, then shortest median time). Reported only as exploratory.
+Exploratory only (never primary): the same rules on the ungated gallery (--no_pose_gate), and recalibration on the second session of X (grid of the paper: tau 0.30-0.80, delta 0-0.20 step 0.02, rho 0-1.0 step 0.2, d_min 1-..., objective of the paper: no false attendance in the calibration checks, then highest recall, then shortest median time). Reported only as exploratory.
 
 ## 11. Replay commands
 
 Inputs are built by scripts/make_confirmatory_inputs.py from labels.csv, index.csv and the section 2 table: mapping.csv (log_dir, camera, session, offset_sec; each clip appears once under the session string "<class>|<session>" and once under "<class>|<session>|<serial>" so that replay writes an ALL row per camera), truth.csv (session, identity, present, cluster), and the camera table (seen/unseen, section 13).
 
-Per class and per preset (example X, B2; presets paper_b0..paper_b4 the same):
+Per class and per preset (example X, primary conf_b4_n3; presets paper_b0..paper_b4 the same):
 
-    CUDA_VISIBLE_DEVICES= .venv/bin/python -m analysis.replay --mapping downloads/confirmatory/X/mapping.csv --index downloads/confirmatory/X/gallery_full/index.faiss --labels downloads/confirmatory/X/gallery_full/labels.pkl --preset paper_b2 --dump_accepted downloads/confirmatory/X/accepted_b2_full.csv --out downloads/confirmatory/X/replay_b2_full.csv
+    CUDA_VISIBLE_DEVICES= .venv/bin/python -m analysis.replay --mapping downloads/confirmatory/X/mapping.csv --index downloads/confirmatory/X/gallery_full/index.faiss --labels downloads/confirmatory/X/gallery_full/labels.pkl --preset conf_b4_n3 --dump_accepted downloads/confirmatory/X/accepted_b4n3_full.csv --out downloads/confirmatory/X/replay_b4n3_full.csv
 
-All classes, presets and galleries are run by scripts/run_confirmatory.py (it only calls the commands of this document and concatenates the replay CSVs with extra columns class and gallery).
+All classes, presets and galleries are run by scripts/run_confirmatory.py (it only calls the commands of this document and concatenates the replay CSVs with extra columns class and gallery). The preset conf_b4_n3 is run first and is the reference of the paired differences (rule name B4n3 in the tables; B4 is paper_b4 with n_min 1). `--set primary` runs only the headline set (conf_b4_n3, paper_b2, FAD hits 3 / 5 s); the default runs everything.
 
 Statistics:
 
-    CUDA_VISIBLE_DEVICES= .venv/bin/python -m analysis.stats --replay downloads/confirmatory/replay_all.csv --truth downloads/confirmatory/truth_all.csv --audit downloads/confirmatory/audit_all.csv --rule B2:rule=B2,gallery=full --rule B0:rule=B0,gallery=full --rule B1:rule=B1,gallery=full --rule B3:rule=B3,gallery=full --rule B4:rule=B4,gallery=full --n_boot 10000 --seed 20260101 --cluster_by identity --out_dir downloads/confirmatory/stats_pooled
+    CUDA_VISIBLE_DEVICES= .venv/bin/python -m analysis.stats --replay downloads/confirmatory/replay_all.csv --truth downloads/confirmatory/truth_all.csv --audit downloads/confirmatory/audit_all.csv --rule B4n3:rule=B4,n_min=3,gallery=full --rule B2:rule=B2,gallery=full --rule B0:rule=B0,gallery=full --rule B1:rule=B1,gallery=full --rule B3:rule=B3,gallery=full --rule B4:rule=B4,n_min=1,gallery=full --rule FAD_h3_s5:rule=FAD,hits=3,sample_interval=5,fad_prototypes=0,gallery=full [more FAD variants] --n_boot 10000 --seed 20260101 --cluster_by identity --out_dir downloads/confirmatory/stats_pooled
 
 (The first --rule is the reference of the paired differences.) The per class x session tables are the same call on the rows of one (class, session) (done by run_confirmatory.py, which slices replay, truth and audit by the session column).
 
-Resampling unit: the student (class letter + identity, e.g. X07; a student appears in all sessions of his or her class), not the session, track, face or frame. analysis/stats.py currently resamples whole sessions (cluster = session by default). The analysis is run with --cluster_by identity of analysis/stats.py. Draws: 10000, 95% percentile interval, seed 20260101, fixed in this document. The Clopper-Pearson columns are never reported as evidence.
+Resampling unit: the student (class letter + identity, e.g. X07; a student appears in all sessions of his or her class), not the session, track, face or frame. analysis/stats.py resamples whole sessions by default; the analysis is run with --cluster_by identity (class-prefixed IDs, so classes cannot merge). Draws: 10000, 95% percentile interval, seed 20260101, fixed in this document. The Clopper-Pearson columns are never reported as evidence.
 
 ## 12. Endpoints
 
@@ -188,15 +221,15 @@ Resampling unit: the student (class letter + identity, e.g. X07; a student appea
 - P1: identity-correct recall = correctly confirmed present students / present students (analysis/stats.py recall_id; a present student confirmed by someone else's track counts as a miss; unresolved counts as a miss).
 - P2: false attendance count = confirmed identities that are not present (known-absent enrolled students) + wrong-identity confirmations of present students (stats fp_id). Reported as a count with the breakdown known_absent / wrong_identity / unresolved (zero_event_report), and, when the count is 0, the cluster-level upper bound of stats.py (with the number of students at risk, not the number of faces).
 
-Both at the B2 point, all cameras of the session together (union). Primary unit of the paper statement: pooled estimate with the student-cluster interval; the per class x session numbers are descriptive.
+Both at the primary rule (conf_b4_n3, on the gated gallery; PENDING USER APPROVAL), all cameras of the session together (union). The same two endpoints are given for B2 and for FAD hits 3 next to them in the same table. Primary unit of the paper statement: pooled estimate with the student-cluster interval; the per class x session numbers are descriptive.
 
 ### 12.2 Secondary
 
 - Roster completion (recall_roster, precision_roster, f1_roster) and identity-correct precision and F1.
 - Time to confirm: median and coverage curve (stats ttc, coverage.png), paired between rules on students correct under both.
-- Non-enrolled probes: share of non-enrolled people (tracks with non-enrolled identity, not_student) that cause at least one accepted face and at least one confirmation (TODO analysis/probes.py).
-- Per-face TPIR, Wrong, FRIR, FPIR on labelled tracks, as paper Table 5 (same TODO script; faces pooled only for description, intervals by student).
-- B0, B1, B3, B4 against B2: paired differences (stats diffs), same students and draws.
+- Non-enrolled probes (analysis/probes.py, nonenrolled_probes.csv): unit = a non-enrolled identity (all its tracks) or one not_student track. share_accepted = units with at least one accepted face / units; share_confirmed = units with at least one face traced to a confirmation (traced as in section 8) / units. Interval: units resampled. Unsure and unlabelled tracks are not units.
+- Per-face TPIR, Wrong, FRIR, FPIR on labelled tracks, as paper Table 5 (analysis/probes.py, face_rates.csv): faces = aligned faces of labelled test tracks; enrolled person = track of a gallery identity, non-enrolled = other identity or not_student. TPIR = accepted with the right identity / faces of enrolled people; Wrong = accepted with another identity / the same; FRIR = 1 - TPIR - Wrong; FPIR = accepted (any identity) / faces of non-enrolled people. Faces are pooled for the estimate only; intervals resample students (enrolled identities for TPIR, Wrong, FRIR; non-enrolled units for FPIR). Same seed and draws as section 11.
+- B2, B0, B1, B3, B4 (n_min 1) and FAD against the primary rule: paired differences (stats diffs, the first --rule is the reference), same students and draws.
 - Per camera (serial) tables with the per-camera truth.
 - Gallery: vectors per student before/after each cleaning step.
 - Unresolved count per rule.
@@ -214,16 +247,17 @@ Definitions, per test clip of serial k in session S of class c:
 
 Primary comparison of this design: P1 and P2 per seen/unseen group (descriptive; the groups have different cameras, so the contrast is confounded with pose, lighting and distance).
 
-Controlled version, leave-camera-out: for each seen camera k of a test session, the replay on the clips of k is run twice, against the full gallery and against the gallery rebuilt without the enroll tracks of k (same cleaning commands, version v1, out_dir gallery_lco_<serial>; build_track_gallery.py --exclude_serial). Students whose enroll tracks were all on k are removed from that run's roster and truth (listed). The paired difference (full minus leave-out) on the same test clips and students isolates the effect of having the camera in the gallery from session, lighting and student mix. Truth files: one per gallery (the present set depends on who is enrolled in it).
+Controlled version, leave-camera-out: for each seen camera k of a test session, the replay on the clips of k is run twice, against the full gallery and against the gallery rebuilt without the enroll tracks of k (same cleaning commands including the gate, version v1, out_dir gallery_lco_<serial>; build_track_gallery.py --exclude_serial). Students whose enroll tracks were all on k are removed from that run's roster and truth (listed). The paired difference (full minus leave-out) on the same test clips and students isolates the effect of having the camera in the gallery from session, lighting and student mix. Truth files: one per gallery (the present set depends on who is enrolled in it).
 
-Replay commands as in section 11, with --mapping restricted to the clips of serial k and --index/--labels of the leave-out gallery; stats with --rule B2:rule=B2,gallery=full and --rule B2_lco:rule=B2,gallery=lco_<serial> pooled over serials (stats diffs).
+Replay commands as in section 11, with --mapping restricted to the clips of serial k and --index/--labels of the leave-out gallery, for the primary preset conf_b4_n3 and for paper_b2; stats with --rule B4n3:rule=B4,n_min=3,gallery=full, --rule B4n3_lco:rule=B4,n_min=3,gallery=lco, and the same two for B2, pooled over serials (stats diffs). The leave-out galleries are gated like the full one (the landmark table of the full source is reused: same faces, same values).
 
 ## 14. Baselines (R2.4)
 
-Same clips, same gallery source (labelled enroll tracks, same cleaning), same truth and audit, same endpoints and statistics. Their thresholds are not tuned on X/Y/Z. scripts/run_confirmatory.py --emb_root refuses to run unless the thresholds are given explicitly (--tau --delta --rho, or docs/baseline_thresholds.md) and a separate --out_root is given: embedder A thresholds are never reused for another embedder, and only B0, B2 and FAD run (FAD with the B0 tau).
+Same clips, same gallery source (labelled enroll tracks, same cleaning), same truth and audit, same endpoints and statistics. Their thresholds are not tuned on X/Y/Z. scripts/run_confirmatory.py --emb_root refuses to run unless the thresholds are given explicitly (--tau --delta --rho, or docs/baseline_thresholds.md) and a separate --out_root is given: embedder A thresholds are never reused for another embedder, and only B4n3 (conf_b4_n3 with the baseline tau, delta, rho and K; n_min stays 3), B0, B2 and FAD run. B2, B4 n_min 3 and FAD use the B2 point of the baseline embedder (FAD uses its tau: the frozen ArcFace FAD tau 0.62 is the B2 tau, decided for all embedders); B0 has its own tau (--tau_b0), never the B2 tau. The gallery is gated like the embedder A gallery: the baseline run reuses the embedder A landmark table (--landmarks_root), so the same faces enter the gallery.
 
 - Top-1 cosine: the B0 preset (tau 0.74), embedder A. No separate run.
-- QCFace embedding: embedder Q (models/embedders/QCFace_ir100). Re-embed the faces of the X/Y/Z logs with scripts/reembed.py (detector and tracks unchanged: same boxes, same alignment as the logs) and the gallery tracks with the same embedder, clean with the same defaults, then run B0 and B2 structures. Preprocessing follows the QCFace check in progress (agent S18; to be copied here before the tag, Q4). Thresholds tau, delta, rho are those chosen on the class_1 pilot calibration clip with the objective of the paper (no false attendance in the calibration checks, then highest recall, then shortest median time) and the paper grid, with K 200. They are written in docs/baseline_thresholds.md (TODO) before the tag.
+- The primary rule on the baseline embedder: the same preset conf_b4_n3 structure (B4, n_min 3, gap 0) with the baseline thresholds, so the embedder comparison is made with the same rule as the primary result; B2 and B0 with the same thresholds next to it.
+- QCFace embedding: embedder Q (models/embedders/QCFace_ir100). Re-embed the faces of the X/Y/Z logs with scripts/reembed.py (detector and tracks unchanged: same boxes, same alignment as the logs) and the gallery tracks with the same embedder, clean with the same defaults, then run the B4n3, B0 and B2 structures. Preprocessing follows the QCFace check in progress (agent S18; to be copied here before the tag, Q4). Thresholds tau, delta, rho (B2 point) and tau_b0 (B0) are those chosen on the class_1 pilot calibration clips with the objective of the paper (no false attendance in the calibration checks, then highest recall, then shortest median time), the paper grid (extended where the optimum sat on an edge), and K 200. The values are in docs/baseline_thresholds.md (and downloads/results/baseline_calib/thresholds_{Q,E,D}.txt, the files run_confirmatory.py reads). Sanity check, stated plainly: the same procedure applied to ArcFace (embedder A) does not return the frozen B2 point 0.62 / 0.20 / 0.8; under the current labels the frozen point fails 4 to 6 of the 32 calibration checks, mainly the look-alike pair IDs 31 and 17. The frozen point is kept anyway by the no-recalibration rule (DECISIONS.md, Paper strategy), so the baselines are calibrated by a procedure that would move the ArcFace point; this is reported.
 - Fadhilla et al. track confirmation: implemented in analysis/replay.py (agent S17, in progress, rule name to be fixed before the tag), with its parameters taken from the original paper without tuning, on embedder A. If the original has no number for a parameter it is calibrated on the pilot with the same objective as above (written in docs/baseline_thresholds.md). Secondary run with embedder I (Son et al. ArcFace, models/embedders/I_son_arcface_r100_ms1mv2).
 
 Commands (QCFace):
@@ -233,8 +267,8 @@ Commands (QCFace):
 
 ## 15. Order of work, locks, deviations
 
-1. Extraction queue ends. Recurrence check (section 3). Edit sections 2 and 3 and analysis/track_cluster.py CLASSES.
-2. All TODO code in this document is written, tested on synthetic fixtures and on the class_1 pilot logs only, and committed. Dry runs on X/Y/Z logs are limited to clustering, quality statistics and the recurrence check (none uses a gallery).
+1. Extraction queue ends. Recurrence check (section 3): done, no change to sections 2 and 3 or to analysis/track_cluster.py CLASSES.
+2. All code in this document is written, tested on synthetic fixtures and on the class_1 pilot logs only, and committed (remaining TODOs: section 18, "Still open"). Dry runs on X/Y/Z logs are limited to clustering, quality statistics and the recurrence check (none uses a gallery or a replay). The landmark computation for the X/Y/Z enroll tracks (section 9) is a gallery step: it runs after the labels-locked tag, with the gallery build.
 3. Commit this document. Tag `confirmatory-protocol-v1`.
 4. Labelling, then labels lock tag `confirmatory-labels-locked` (section 5.6). If the user finishes labelling before step 3, steps 3 and 6 can be done in one commit, but no replay before both tags.
 5. Record sha1 of logs, index.csv, labels, galleries in docs/confirmatory_locks.sha1 (command: sha1sum $(find downloads/logs/<sessions> downloads/labels/X downloads/labels/Y downloads/labels/Z -type f -name '*.csv' -o -name '*.npy' -o -name '*.json' | sort) > docs/confirmatory_locks.sha1, plus the gallery files after step 6). Hashes are not biometric data and may be committed; the files stay under downloads/.
@@ -243,7 +277,8 @@ Commands (QCFace):
 
 ## 16. What is exploratory
 
-- The 15/07 evening class_1 pilot and its reconstructed gallery (gallery_src07).
+- The 15/07 evening class_1 pilot and its reconstructed gallery (gallery_src07), the 12 class_1-gallery negatives, and everything in section 1a.
+- The same rules on the ungated gallery (run_confirmatory.py --no_pose_gate, own --out_root) and the gate variants loose and strict.
 - Recalibration of the operating point on X's second session and any grid on X/Y/Z.
 - K sensitivity, other embedders (A-I), B3/B4 settings other than the presets, alignment and quality filters other than the defaults.
 - Adjudicated numbers (12.3), per-quality-bin analyses, cluster threshold sensitivity.
@@ -254,12 +289,12 @@ Commands (QCFace):
 | Output | Content | Produced by |
 |---|---|---|
 | T1 design | sessions, clips, minutes, cameras, tracks, labelled tracks, students enrolled / present / absent / non-enrolled | scripts/make_confirmatory_inputs.py summary.csv |
-| T2 primary | P1, P2 per class x session + pooled, B2, student-cluster CI | analysis.stats metrics.csv, zero_events.csv (run_confirmatory.py slices by session) |
-| T3 rules | B0..B4 pooled, paired differences vs B2 | analysis.stats metrics.csv, diffs.csv |
+| T2 primary | P1, P2 per class x session + pooled, primary rule B4n3 with B2 and FAD hits 3 next to it, student-cluster CI | analysis.stats metrics.csv, zero_events.csv (run_confirmatory.py slices by session) |
+| T3 rules | B4n3 (primary), B2, B0, B1, B3, B4 n_min 1, FAD pooled; paired differences vs B4n3 | analysis.stats metrics.csv, diffs.csv |
 | T4 camera | seen vs unseen camera; per camera | analysis.stats on per-camera session strings; camera table |
-| T5 leave-camera-out | full vs leave-out gallery, paired | analysis.stats diffs.csv (gallery column) |
-| T6 baselines | B2, B0 (top-1), QCFace, Fadhilla | analysis.stats on the concatenated replay |
-| T7 secondary | roster completion, time to confirm, probes, per-face rates | analysis.stats ttc.csv, coverage.csv; analysis/probes.py (TODO) |
+| T5 leave-camera-out | full vs leave-out gallery, paired, for B4n3 and B2 | analysis.stats diffs.csv (gallery column) |
+| T6 baselines | B4n3, B2, B0 (top-1), QCFace, Fadhilla | analysis.stats on the concatenated replay |
+| T7 secondary | roster completion, time to confirm, probes, per-face rates | analysis.stats ttc.csv, coverage.csv; analysis/probes.py (face_rates.csv, nonenrolled_probes.csv) |
 | T8 audit | correct / wrong / unresolved confirmations | analysis/audit_confirmations.py |
 | Fig coverage | share of present students correctly confirmed by time | analysis.stats coverage.png |
 | T9 gallery | vectors per step and per student | scripts/clean_gallery.py step_counts_*.csv |
@@ -271,10 +306,18 @@ Everything is run by scripts/run_confirmatory.py, which prints each command it r
 - Q1: raw counts of absent/present students per session are unknown until labelling ends. If a class has fewer than about 8 enrolled students, the intervals will be too wide to say much. Decide then what to report; do not drop a class.
 - Q2: DECIDED (user, 2026-12-15): test-session tracks with >= 5 faces are clustered and labelled; the enroll session keeps 10.
 - Q3: the second embedder for the label cross-check (E AdaFace proposed; H SFace or G FaceNet are alternatives). DECISIONS.md says only "one non-ArcFace model".
-- Q4: QCFace preprocessing (S18 result) and the Fadhilla parameters (S17) are not in this draft.
+- Q4: QCFace preprocessing (S18 result) and the Fadhilla parameters (S17) are not in this draft (baseline thresholds are: docs/baseline_thresholds.md).
 - Q5: whether cameras were moved between days. "Same camera" then means same serial, not same pose. A look at two preview frames per serial and day could settle it; not done.
-- Q6: the recurrence assignment thresholds 0.60 / 0.30 in section 3 are my proposal, not a decision of the user.
+- Q6: the recurrence assignment thresholds 0.60 / 0.30 in section 3 are my proposal, not a decision of the user. The check is done and assigned no extra session; 0.30 was set from a partial look (max 27%) and the full logs show 0.33 and 0.34 for non-matching pairs, so the stated reason was corrected, the rule is kept.
 - Q7: baseline thresholds are calibrated on the class_1 pilot clip, which is another class, another embedder-gallery and another room setup. Alternative: calibrate baselines on X's second session (it would then be exploratory for X). Decision needed from the user.
 - Q8: there is no independent roster for X/Y/Z, so attendance means presence in camera view (R2.5). If the user has a real roll for these classes, add a roster-level endpoint before the tag.
 - Q9: the 7 UNIDENTIFIED clips of X's enroll session have no camera serial, so they cannot be assigned seen/unseen and leave-camera-out cannot exclude them. They stay in the gallery in all variants.
+- Q11 (PENDING USER APPROVAL): adopt the primary rule B4 n_min 3 (section 10) and the pose gate (section 9)? Recommended: B4 n_min 3 yes; gate no, because the evaluated part of it is implied by aligned = 1 and the rest is an untested geometry filter that removes about 9% of gallery faces (section 9). Both were chosen after seeing class_1 pilot and negatives (section 1a).
 - Q10: the stats.py extension (student clusters) and the per-student bootstrap with students who recur across test sessions assume that students are independent of each other within a class; friends sitting together and the same seat across sessions are not modelled.
+
+Still open (TODO markers that remain in this draft):
+
+- Section 5 step 2: the second-embedder label cross-check (E AdaFace): the re-embed of the X/Y/Z sessions is still running; then analysis.track_cluster --emb_root, analysis.cluster_agree.
+- Section 14: the QCFace preprocessing (Q4) and the Fadhilla parameters.
+- Q11 approval of the primary rule and the gate (this section), then the tag.
+- Landmarks of the X/Y/Z enroll frames (section 9) are computed only after the labels-locked tag, with the gallery build; they were not run on X/Y/Z.

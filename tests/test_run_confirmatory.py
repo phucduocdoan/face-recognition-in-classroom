@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from analysis.logio import random_identities, write_fake_log  # noqa: E402
 from scripts import build_track_gallery as BTG  # noqa: E402
+from scripts import face_pose as FP  # noqa: E402
 from scripts import make_confirmatory_inputs as MCI  # noqa: E402
 from scripts import run_confirmatory as RC  # noqa: E402
 
@@ -128,10 +129,15 @@ def test_restrict_replay():
     assert list(r.confirmed_ids) == ['B', ''] and list(r.confirmed) == [1, 0] and r.ttc_median[0] == 1.0
 
 
-def test_rule_specs_first_is_b2():
+def test_rule_specs_first_is_the_primary_rule():
     s = RC.rule_specs()
-    assert s[0].startswith('B2:') and len(s) == 5 + 8 and len({x.split(':')[0] for x in s}) == len(s)
-    assert len(RC.rule_specs(baseline=True)) == 2 + 8
+    assert s[0].startswith('B4n3:rule=B4,n_min=3') and len(s) == 6 + 8
+    assert len({x.split(':')[0] for x in s}) == len(s)
+    assert [x.split(':')[0] for x in RC.rule_specs(baseline=True)[:3]] == ['B4n3', 'B2', 'B0']
+    assert len(RC.rule_specs(baseline=True)) == 3 + 8
+    p = RC.rule_specs(which='primary')
+    assert p[:2] == ['B4n3:rule=B4,n_min=3,gallery=full', 'B2:rule=B2,gallery=full'] and len(p) == 3
+    assert p[2].startswith('FAD_h3_s5:rule=FAD,hits=3,sample_interval=5')
 
 
 def test_stats_refused_without_cluster_by(monkeypatch, tmp_path):
@@ -146,9 +152,11 @@ def test_end_to_end(world, tmp_path):
     out = tmp_path / 'out'
     RC.main(['--classes', 'X', '--classes_json', str(cfg), '--labels_root', str(world / 'labels'),
              '--logs', str(world / 'logs'), '--index', str(world / 'index.csv'), '--out_root', str(out),
-             '--n_boot', '40', '--dev_session_clusters'])
+             '--n_boot', '40', '--dev_session_clusters', '--no_pose_gate'])
     rep = pd.read_csv(out / 'replay_all.csv')
-    assert set(rep.preset) == {f'paper_b{i}' for i in range(5)} | {'fad'}
+    assert set(rep.preset) == {f'paper_b{i}' for i in range(5)} | {'fad', 'conf_b4_n3'}
+    b4 = rep[(rep.camera == 'ALL') & (rep.rule == 'B4')]
+    assert set(b4[b4.preset == 'conf_b4_n3'].n_min) == {3.0} and set(b4[b4.preset == 'paper_b4'].n_min) == {1.0}
     assert set(rep.gallery) == {'full'} and set(rep['class']) == {'X'}
     allrows = rep[rep.camera == 'ALL']
     assert set(allrows.session[allrows.level == 'session']) == {'X|t1', 'X|t2'}
@@ -160,6 +168,7 @@ def test_end_to_end(world, tmp_path):
     assert {'X01', 'X02', 'X03'} <= ids and not ids & {'X90', 'X91'}  # present students found, strangers not
     lco = pd.read_csv(out / 'replay_lco.csv')  # SER1 and SER2 are seen cameras, SER3 is not
     assert set(lco.gallery) == {'full', 'lco'} and set(lco.lco_serial) == {'SER1', 'SER2'}
+    assert set(lco.preset) == {'conf_b4_n3', 'paper_b2'}
     assert (out / 'X/gallery_lco_SER2/index.faiss').exists()
     t = pd.read_csv(out / 'truth_lco.csv')
     assert 'X04' not in set(t[t.session.str.endswith('|SER2')].identity)  # X04 was only on SER2
@@ -172,12 +181,45 @@ def test_end_to_end(world, tmp_path):
     assert set(la.session) <= set(lco.session) and {'full', 'lco'} >= set(la.gallery)
     assert (out / 'stats_sessions/X_t1').exists() and (out / 'summary_all.csv').exists()
     info = json.loads((out / 'run_info.json').read_text())
-    assert info['commit'] and info['statistics_run'] is True
+    assert info['commit'] and info['statistics_run'] is True and info['pose_gate'] is None
+    assert (out / 'probes/face_rates.csv').exists() and (out / 'probes/nonenrolled_probes.csv').exists()
+    assert (out / 'stats_pooled/metrics.csv').exists()
+    assert 'B4n3' in set(pd.read_csv(out / 'stats_pooled/metrics.csv').rule)
+
+
+def test_end_to_end_with_pose_gate(world, tmp_path):
+    """Gate on: landmark tables of an earlier run (--landmarks_root) feed clean_gallery --pose_csv."""
+    root0 = tmp_path / 'earlier'
+    src = source(world, root0 / 'X/gallery_full_src')
+    frontal = [38.3, 51.7, 73.5, 51.4, 56.0, 71.7, 41.5, 92.4, 70.7, 92.2]
+    det = (src.row % 4 != 0) | (src.identity != 'X01')  # a quarter of X01's faces have no landmarks
+    tab = pd.DataFrame([dict(path=p, detected=int(d), score=0.9 if d else np.nan,
+                             **{c: (v if d else np.nan) for c, v in zip(FP.KPS_COLS, frontal)})
+                        for p, d in zip(src.path, det)], columns=FP.TABLE_COLS)
+    tab.to_csv(root0 / 'X/gallery_full_src/landmarks.csv', index=False)
+    cfg = tmp_path / 'classes.json'
+    cfg.write_text(json.dumps({'X': ['e1', 't1', 't2']}))
+    out = tmp_path / 'out'
+    RC.main(['--classes', 'X', '--classes_json', str(cfg), '--labels_root', str(world / 'labels'),
+             '--logs', str(world / 'logs'), '--index', str(world / 'index.csv'), '--out_root', str(out),
+             '--landmarks_root', str(root0), '--set', 'primary', '--n_boot', '40', '--dev_session_clusters'])
+    counts = pd.read_csv(out / 'X/gallery_full/step_counts_v1.csv')
+    assert counts.set_index('step').dropped['pose'] > 0  # the gate removed the faces without landmarks
+    params = json.loads((out / 'X/gallery_full/params_v1.json').read_text())
+    assert params['pose_min_score'] == 0.3 and params['pose_max_yaw'] == 1.0 and params['pose_max_height'] == 2.5
+    assert (out / 'X/gallery_lco_SER2/params_v1.json').exists()  # leave-camera-out galleries are gated too
+    rep = pd.read_csv(out / 'replay_all.csv')
+    assert set(rep.preset) == {'conf_b4_n3', 'paper_b2', 'fad'}
+    fad = rep[(rep.camera == 'ALL') & (rep.rule == 'FAD')]
+    assert set(zip(fad.hits, fad.sample_interval)) == {(3.0, 5.0)}
+    assert json.loads((out / 'run_info.json').read_text())['pose_gate']['max_yaw'] == 1.0
+    with pytest.raises(SystemExit, match='own --out_root'):  # a sensitivity run may not overwrite the default
+        RC.main(['--no_pose_gate'])
 
 
 def _args(**kw):
     base = dict(emb_root='/e', out_root='/tmp/x_baseline', out_root_given=True, tau=None, delta=None,
-                rho=None, top_k=None, thresholds_file=None)
+                rho=None, top_k=None, tau_b0=None, thresholds_file=None)
     return RC.argparse.Namespace(**{**base, **kw})
 
 
@@ -186,18 +228,22 @@ def test_emb_root_needs_explicit_thresholds_and_own_out_root(tmp_path):
     with pytest.raises(SystemExit, match='explicit thresholds'):
         RC.baseline_thresholds(_args(thresholds_file=str(tmp_path / 'none.md')))
     with pytest.raises(SystemExit, match='together'):
-        RC.baseline_thresholds(_args(tau=0.3))
+        RC.baseline_thresholds(_args(tau=0.3, delta=0.05, rho=0.6))  # tau_b0 missing
     with pytest.raises(SystemExit, match='own --out_root'):
-        RC.baseline_thresholds(_args(tau=0.3, delta=0.05, rho=0.6, out_root_given=False))
+        RC.baseline_thresholds(_args(tau=0.3, delta=0.05, rho=0.6, tau_b0=0.5, out_root_given=False))
     with pytest.raises(SystemExit, match='own --out_root'):
-        RC.baseline_thresholds(_args(tau=0.3, delta=0.05, rho=0.6, out_root=str(RC.ROOT / RC.DEFAULT_OUT)))
-    assert RC.baseline_thresholds(_args(tau=0.3, delta=0.05, rho=0.6)) == dict(tau=0.3, delta=0.05, rho=0.6,
-                                                                             top_k=200.0)
+        RC.baseline_thresholds(_args(tau=0.3, delta=0.05, rho=0.6, tau_b0=0.5, out_root=str(RC.ROOT / RC.DEFAULT_OUT)))
+    assert RC.baseline_thresholds(_args(tau=0.3, delta=0.05, rho=0.6, tau_b0=0.5)) == dict(
+        tau=0.3, delta=0.05, rho=0.6, tau_b0=0.5, top_k=200.0)
     f = tmp_path / 'thr.md'
-    f.write_text('# Q\n- tau: 0.31\n- delta = 0.04\nrho: 0.5\n')
+    f.write_text('# Q\n- tau: 0.31\n- delta = 0.04\nrho: 0.5\ntau_b0: 0.45\n')
     assert RC.baseline_thresholds(_args(thresholds_file=str(f)))['delta'] == 0.04
+    assert RC.baseline_thresholds(_args(thresholds_file=str(f)))['tau_b0'] == 0.45
     f.write_text('tau: 0.31\n')
     with pytest.raises(SystemExit, match='no value'):
+        RC.baseline_thresholds(_args(thresholds_file=str(f)))
+    f.write_text('tau: 0.31\ndelta: 0.04\nrho: 0.5\n')  # B0 tau missing
+    with pytest.raises(SystemExit, match='tau_b0'):
         RC.baseline_thresholds(_args(thresholds_file=str(f)))
     # the CLI refuses before anything runs
     with pytest.raises(SystemExit):
@@ -214,3 +260,12 @@ def test_lco_stats_get_the_audit(monkeypatch, tmp_path):
     cams = pd.DataFrame(dict(session=['t'], serial=['S1'], seen=[1], **{'class': 'X'}))
     r.all_stats(df, df, None, (df, df, aud), cams)
     assert calls['lco'] is aud
+
+
+def test_baseline_b0_and_b2_get_different_taus():
+    thr = dict(tau=0.80, delta=0.38, rho=0.6, tau_b0=0.90, top_k=200.0)
+    r = RC.Runner(RC.argparse.Namespace(out_root='/tmp/x', logs='l', emb_root='/e', thr=thr))
+    val = lambda args, k: args[args.index(k) + 1]
+    assert val(r.override, '--tau') == '0.8' and val(r.override_b0, '--tau') == '0.9'
+    assert '--tau_b0' not in r.override and '--delta' not in r.override_b0 and '--rho' not in r.override_b0
+    assert val(r.override, '--delta') == '0.38'

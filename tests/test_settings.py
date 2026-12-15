@@ -63,4 +63,7 @@ def test_flags():
 
 def test_replay_uses_the_same_presets():
     assert REPLAY_PRESETS is PRESETS
-    assert set(PRESETS) == {"paper_b0", "paper_b1", "paper_b2", "paper_b3", "paper_b4"}
+    assert set(PRESETS) == {"paper_b0", "paper_b1", "paper_b2", "paper_b3", "paper_b4", "conf_b4_n3"}
+    assert {k: v for k, v in PRESETS["conf_b4_n3"].items() if k not in ("n_min", "min_gap")} == \
+        {k: v for k, v in PRESETS["paper_b4"].items() if k not in ("n_min", "min_gap")}
+    assert PRESETS["conf_b4_n3"]["n_min"] == 3 and PRESETS["conf_b4_n3"]["min_gap"] == 0.0
