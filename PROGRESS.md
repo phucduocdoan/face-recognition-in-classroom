@@ -1,6 +1,6 @@
 # Progress
 
-Updated: 2026-12-15. Rules: CLAUDE.md. Decisions: DECISIONS.md. Paper/review notes: notes/paper_notes.md.
+Updated: 2026-12-16. Rules: CLAUDE.md. Decisions: DECISIONS.md. Paper/review notes: notes/paper_notes.md.
 
 ## Goal
 
@@ -20,9 +20,10 @@ Revise and extend the IJIES paper (strategy A, see DECISIONS.md) using all downl
 - OVERNIGHT RUN (user, 2026-12-15): work autonomously, commit locally per batch, never push. Self-made decisions: docs/backlog.md. Brief for agents: docs/overnight_brief.md.
 - M1 done (downloads/results/gallery_source/README_merge.md): merging ID 37 into 30 leaves B2/B3/B4 unchanged but breaks B0/B1/FAD hits=3 on the 12 clean negatives (sessions with false attendance 0/1/0 → 12/12/9). Cause: 125 crops of other IDs (tops of heads, head-down, covered faces) that the old ID-37 medoid used to remove. No ID-37 crop survives cleaning in src07m; the 15 ID-37 vectors are a hub only in the control gallery src07r.
 - Q1 done (downloads/results/gallery_gate/README.md, tables.md): optional gallery gate = SCRFD landmarks found + plausible fit (scripts/face_pose.py, clean_gallery --pose_csv, off by default; threshold fixed before replay). src07m → gated main src07mg, false attendances on clean negatives: B0 81→0, B1 29→0, B2 6→11, B4 n_min=2 2→3, B4 n_min=3 1→1, FAD hits=3 20→0. Pilot confirmed/identity-correct/missed (51 present), gated: B2 and B4 49/36/3, FAD hits=3 41/36/10. 17/07 evening: no false ID with the main gate.
+- OVERNIGHT 2 (user typed /overnight again 2026-12-16 00:30 without answering the two choices): the recommended gate + B4 n_min=3 go into the protocol DRAFT only (docs/backlog.md); nothing is tagged. Lanes: P1 protocol/code for gate + main rule; P2 baseline threshold calibration on the 15/07 pilot (docs/baseline_thresholds.md). P3 (hub tab 3 + simpler labelling) done and committed.
 - WAITING ON USER: adopt the gate (main)? main rule? Recommended: gate main + B4 n_min=3, gap 0; B2 and FAD hits=3 reported next to it. These choices were made after seeing the pilot and class_1 negatives; the protocol must say so.
-- B4: one-pass re-embed Q,E,D running (log downloads/logs_emb_multi.out). 19:54: Q 58, E 22, D 22 of 58 logs. Resume after a session restart: `.venv/bin/python scripts/reembed.py --index downloads/logs/index.csv --embedder Q,E,D --device cuda --sessions 2025-07-15_evening 2025-07-10_morning 2025-07-15_morning 2025-07-17_morning 2025-07-10_afternoon 2025-07-17_afternoon 2025-07-11_afternoon 2025-07-16_afternoon`. Then: analysis.pairs on the same pairs, AdaFace track_cluster to a separate --out, cluster_agree.
-- Review hub: `.venv/bin/python tools/review_hub/server.py` → http://127.0.0.1:8890. It dies with the session; restart it. Questions answered by the user (58 of 59). No X/Y/Z labels.csv saved yet.
+- B4: one-pass re-embed Q,E,D running (log downloads/logs_emb_multi.out). Target is 97 logs per model (the earlier "58" was wrong). Died 21:32 with the session, restarted 2026-12-16 00:31: 15/07 evening and X done except one X clip, Y and Z to do. Resume after a session restart: `.venv/bin/python scripts/reembed.py --index downloads/logs/index.csv --embedder Q,E,D --device cuda --sessions 2025-07-15_evening 2025-07-10_morning 2025-07-15_morning 2025-07-17_morning 2025-07-10_afternoon 2025-07-17_afternoon 2025-07-11_afternoon 2025-07-16_afternoon`. Then: analysis.pairs on the same pairs, AdaFace track_cluster to a separate --out, cluster_agree.
+- Review hub: `.venv/bin/python tools/review_hub/server.py` → http://127.0.0.1:8890. It dies with the session; restart it. Tabs: questions, face labelling (biggest cluster first), detection boxes (144 frames, annotator A). Screenshots downloads/preview/hub_p3/shots/. Questions answered by the user (58 of 59). No X/Y/Z labels.csv saved yet.
 - Waiting on user: X/Y/Z labelling on the hub; the gate and the main rule (above).
 
 ## Next
@@ -33,7 +34,7 @@ Scope (user, 2026-12-15): >1 month, full plan. Decisions in DECISIONS.md "Paper 
 2. Calibrate baseline thresholds on the 15/07 pilot (docs/baseline_thresholds.md) once the Q/E/D embeddings exist.
 3. Finish docs/confirmatory_protocol.md, then git tag it BEFORE any X/Y/Z replay.
 4. After the X/Y/Z labels are done: lock them (sha1) and run scripts/run_confirmatory.py.
-5. The user annotates the 144-frame detection set (declared not independent); move it into the review hub.
+5. The user annotates the 144-frame detection set (declared not independent) in hub tab 3.
 
 ## Done (since last commit)
 

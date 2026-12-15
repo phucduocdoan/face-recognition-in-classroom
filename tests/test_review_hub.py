@@ -138,3 +138,77 @@ def test_split_back_status(tmp_path):
     assert hub.back(tmp_path, 'X') is None
     with pytest.raises(ValueError):
         hub.act(tmp_path, 'X', 'same', 's001', 'X99')
+
+
+def test_queue_biggest_first_and_progress(tmp_path):
+    d = make_class(tmp_path)
+    rows = (d / 'clusters.csv').read_text().splitlines()
+    # make c002 (single session) the biggest cluster: 4 tracks in s1; c001 stays multi-session with 3
+    extra = [f's1,CAM_1,{10 + i},20,50.0,c002' for i in range(3)]
+    (d / 'clusters.csv').write_text('\n'.join(rows + extra) + '\n')
+    v = hub.view(tmp_path, 'X')
+    assert v['cluster']['id'] == 's002'
+    assert (v['tracks_done'], v['tracks_total']) == (0, 8)
+    hub.act(tmp_path, 'X', 'new', 's002')
+    v = hub.view(tmp_path, 'X')
+    assert v['cluster']['id'] == 's001' and v['tracks_done'] == 4
+    # the labelling view exposes nothing but tracks, crops and labels: no recognizer/gallery fields
+    keys = set(v['cluster']['tracks'][0])
+    assert keys == {'log_dir', 'camera', 'track_id', 'n_faces', 'identity', 'status', 'crops'}
+    assert set(v) == {'done', 'total', 'left', 'cluster', 'ids', 'tracks_done', 'tracks_total'}
+
+
+@pytest.fixture
+def det(tmp_path):
+    dl = tmp_path / 'dl'
+    (dl / 'det_annot' / 'frames').mkdir(parents=True)
+    for f in ('f000', 'f001'):
+        (dl / 'det_annot' / 'frames' / f'{f}.jpg').write_bytes(b'\xff\xd8x')
+    (dl / 'det_annot' / 'frames.csv').write_text('frame_id,video,time_sec,camera,session,tod,width,height,note\n'
+                                                 'f000,v,1,C,s,m,1920,1080,\nf001,v,2,C,s,m,1920,1080,\n')
+    srv = ThreadingHTTPServer(('127.0.0.1', 0), hub.make_handler(dl))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield dl, f'http://127.0.0.1:{srv.server_address[1]}'
+    srv.shutdown()
+    srv.server_close()
+
+
+def _put(url, obj):
+    req = urllib.request.Request(url, json.dumps(obj).encode(), {'Content-Type': 'application/json'}, method='PUT')
+    return json.load(urllib.request.urlopen(req))
+
+
+def test_det_tab_roundtrip_and_det_eval(det):
+    dl, base = det
+    assert json.load(urllib.request.urlopen(base + '/api/det/frames')) == ['f000', 'f001']
+    assert urllib.request.urlopen(base + '/det/frames/f000.jpg').read().startswith(b'\xff\xd8')
+    lab = {'width': 1920, 'height': 1080, 'reviewed': True,
+           'boxes': [{'x1': 10, 'y1': 20, 'x2': 60, 'y2': 90, 'uncertain': True}]}
+    assert _put(base + '/api/det/label?annotator=A&frame=f001', lab)['ok']
+    got = json.load(urllib.request.urlopen(base + '/api/det/label?annotator=A&frame=f001'))
+    assert got['reviewed'] and got['boxes'][0]['uncertain'] and not got['boxes'][0]['profile']
+    assert json.load(urllib.request.urlopen(base + '/api/det/progress?annotator=A')) == {'reviewed': ['f001']}
+    assert json.load(urllib.request.urlopen(base + '/api/det/label?annotator=A&frame=f000'))['boxes'] == []
+    # same file the old tool writes, readable by analysis/det_eval
+    assert (dl / 'det_annot/labels/A/f001.json').is_file() and not list((dl / 'det_annot/labels/A').glob('*.tmp'))
+    import sys
+    sys.path.insert(0, str(ROOT))
+    from analysis.det_eval import load_labels
+    gt, frames = load_labels(dl / 'det_annot/labels', 'A', dl / 'det_annot/frames.csv')
+    assert len(gt) == 1 and bool(gt.ignore.iloc[0])
+
+
+def test_det_tab_rejects_bad_input(det):
+    dl, base = det
+    ok = {'width': 10, 'height': 10, 'boxes': []}
+    for q in ('annotator=../x&frame=f000', 'annotator=A&frame=f999', 'annotator=A&frame=..%2Fx', 'annotator=&frame=f000'):
+        with pytest.raises(urllib.error.HTTPError) as e:
+            _put(base + '/api/det/label?' + q, ok)
+        assert e.value.code == 400
+    with pytest.raises(urllib.error.HTTPError):
+        _put(base + '/api/det/label?annotator=A&frame=f000', {**ok, 'boxes': [{'x1': 5, 'y1': 5, 'x2': 5, 'y2': 9}]})
+    for u in ('/det/frames/f999.jpg', '/det/frames/..%2Fframes.csv', '/det/frames.csv'):
+        with pytest.raises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(base + u)
+        assert e.value.code == 404
+    assert not (dl / 'det_annot/labels').exists()

@@ -5,6 +5,8 @@ Tab 1 (questions): cards built from downloads/review/questions.json (+ downloads
   made by scripts/make_review_questions.py. Answers autosave to downloads/review/answers.json.
 Tab 2 (labelling): one cluster at a time for downloads/labels/<class>/; reads and writes the same
   clusters.csv / labels.csv as tools/label_clusters (its load_state / save_labels are reused).
+Tab 3 (detection boxes): the 144-frame blind annotation set in downloads/det_annot/; same
+  labels/<annotator>/<frame_id>.json files as tools/annotate (no model output is ever shown).
 Images are served only from the allow-listed folders under downloads/ (ALLOWED_DIRS).
 """
 import argparse
@@ -24,7 +26,7 @@ ROOT = HERE.parents[1]
 ALLOWED_DIRS = ("review", "results", "labels")
 IMG_EXT = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"}
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"),
-          "/style.css": ("style.css", "text/css; charset=utf-8")}
+          "/style.css": ("style.css", "text/css; charset=utf-8"), "/det.js": ("det.js", "text/javascript; charset=utf-8")}
 MAX_BODY = 1 << 20
 LOCK = threading.Lock()
 
@@ -37,6 +39,16 @@ def _load_old():
 
 
 OLD = _load_old()  # load_state, save_labels, CLASS_RE, ID_RE: same file formats as the old tool
+
+
+def _load_annotate():
+    spec = importlib.util.spec_from_file_location("annotate_server", ROOT / "tools/annotate/server.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+ANN = _load_annotate()  # frame_ids, clean_label, ANNOTATOR_RE: same label files as tools/annotate (read by analysis/det_eval.py)
 
 
 # ---------- images ----------
@@ -140,9 +152,9 @@ def clusters_of(st):
 
 
 def queue(st):
-    """Ids of clusters not yet fully labelled: multi-session first, then more tracks first."""
+    """Ids of clusters not yet fully labelled, biggest (most tracks) first."""
     todo = [(c, ts) for c, ts in clusters_of(st).items() if not all(_done(t) for t in ts)]
-    todo.sort(key=lambda x: (-(len({t["log_dir"] for t in x[1]}) > 1), -len(x[1]), x[0]))
+    todo.sort(key=lambda x: (-len(x[1]), x[0]))
     return [c for c, _ in todo]
 
 
@@ -164,11 +176,12 @@ def view(data, cls, cluster=None):
     cls_all = clusters_of(st)
     q = queue(st)
     total = len(cls_all)
-    out = {"done": total - len(q), "total": total, "left": len(q), "cluster": None, "ids": []}
+    out = {"done": total - len(q), "total": total, "left": len(q), "cluster": None, "ids": [],
+           "tracks_done": sum(_done(t) for t in st), "tracks_total": len(st)}
     cid = cluster if cluster in cls_all else (q[0] if q else None)
     if cid:
         ts = cls_all[cid]
-        k = 4 if len(ts) <= 12 else 3 if len(ts) <= 30 else 2
+        k = 4 if len(ts) <= 12 else 2 if len(ts) <= 30 else 1
         out["cluster"] = {"id": cid, "tracks": [
             {"log_dir": t["log_dir"], "camera": t["camera"], "track_id": t["track_id"], "n_faces": t["n_faces"],
              "identity": t["identity"], "status": t["status"],
@@ -260,6 +273,32 @@ def back(data, cls):
         return e["cluster"]
 
 
+# ---------- detection annotation (tab 3) ----------
+def det_progress(det, annotator):
+    done = []
+    for p in (Path(det) / "labels" / annotator).glob("*.json"):
+        try:
+            if json.loads(p.read_text()).get("reviewed"):
+                done.append(p.stem)
+        except (OSError, ValueError):
+            pass
+    return sorted(done)
+
+
+def det_load(det, annotator, frame):
+    p = Path(det) / "labels" / annotator / f"{frame}.json"
+    if p.exists():
+        return json.loads(p.read_text())
+    return {"frame_id": frame, "boxes": [], "reviewed": False}
+
+
+def det_save(det, annotator, frame, obj):
+    """Validates and writes one label file (same schema and path as tools/annotate); returns the stored dict."""
+    lab = ANN.clean_label(obj, frame, annotator)
+    _atomic_write(Path(det) / "labels" / annotator / f"{frame}.json", json.dumps(lab, indent=1))
+    return lab
+
+
 def class_list(data):
     return sorted(p.parent.name for p in Path(data).glob("*/clusters.csv"))
 
@@ -267,7 +306,14 @@ def class_list(data):
 # ---------- http ----------
 def make_handler(dl):
     dl = Path(dl)
-    review, labels = dl / "review", dl / "labels"
+    review, labels, det = dl / "review", dl / "labels", dl / "det_annot"
+    det_ids = ANN.frame_ids(det) if det.is_dir() else []
+
+    def det_args(q):
+        a, fr = q.get("annotator", ""), q.get("frame", "")
+        if not ANN.ANNOTATOR_RE.match(a) or fr not in det_ids:
+            raise ValueError("bad annotator or frame")
+        return a, fr
 
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -302,6 +348,19 @@ def make_handler(dl):
                     if p:
                         return self.send(200, p.read_bytes(), IMG_EXT[p.suffix.lower()], "max-age=3600")
                     return self.send(404, b"not found", "text/plain")
+                if u.path == "/api/det/frames":
+                    return self.js(det_ids)
+                if u.path == "/api/det/progress":
+                    if not ANN.ANNOTATOR_RE.match(q.get("annotator", "")):
+                        raise ValueError("bad annotator")
+                    return self.js({"reviewed": det_progress(det, q["annotator"])})
+                if u.path == "/api/det/label":
+                    return self.js(det_load(det, *det_args(q)))
+                m = re.match(r"^/det/frames/([A-Za-z0-9_-]+)\.jpg$", u.path)
+                if m and m.group(1) in det_ids and (det / "frames" / f"{m.group(1)}.jpg").is_file():
+                    return self.send(200, (det / "frames" / f"{m.group(1)}.jpg").read_bytes(), "image/jpeg", "max-age=3600")
+                if u.path.startswith("/det/"):
+                    return self.send(404, b"not found", "text/plain")
                 if u.path == "/api/questions":
                     return self.js(load_questions(review))
                 if u.path == "/api/answers":
@@ -321,10 +380,14 @@ def make_handler(dl):
             u = urlparse(self.path)
             try:
                 b = self.body()
+                if u.path == "/api/det/label":
+                    a, fr = det_args({k: v[0] for k, v in parse_qs(u.query).items()})
+                    det_save(det, a, fr, b)
+                    return self.js({"ok": True})
                 if u.path == "/api/answer":
                     n = save_answer(review, b.get("id"), b.get("answer"), b.get("note"))
                     return self.js({"ok": True, "n": n})
-            except (ValueError, OSError, AttributeError) as e:
+            except (ValueError, KeyError, TypeError, OSError, AttributeError) as e:
                 return self.js({"error": str(e)}, 400)
             self.js({"error": "bad request"}, 400)
 

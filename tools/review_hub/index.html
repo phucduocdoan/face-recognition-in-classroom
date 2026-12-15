@@ -4,8 +4,9 @@
 <link rel="stylesheet" href="/style.css"></head><body>
 <header>
   <nav>
-    <button id="tabQ" class="tab on">Câu hỏi</button>
-    <button id="tabL" class="tab">Gán nhãn lớp X/Y/Z</button>
+    <button id="tabQ" class="tab on">1. Câu hỏi</button>
+    <button id="tabL" class="tab">2. Gán nhãn khuôn mặt</button>
+    <button id="tabD" class="tab">3. Vẽ khung khuôn mặt</button>
   </nav>
   <span id="saved"></span>
 </header>
@@ -20,14 +21,15 @@
 </section>
 
 <section id="paneL" hidden>
-  <details class="help" open>
-    <summary>Cách làm (3 bước)</summary>
+  <details class="help" id="lhelp" open>
+    <summary>Cách làm (đọc 20 giây)</summary>
     <ol>
-      <li>Nhìn các ảnh trong nhóm. Mỗi hàng ảnh là một track (một người đi qua camera).</li>
-      <li>Nếu tất cả là <b>một người</b>: bấm <b>SV mới</b> (N) nếu chưa gặp người này, hoặc <b>giống SV đã có</b> (S) rồi bấm vào khuôn mặt đúng.</li>
-      <li>Nếu <b>lẫn nhiều người</b> (M): bấm vào những track KHÔNG thuộc nhóm, bấm "Tách ra". Phần còn lại làm như bước 2.</li>
+      <li>Mỗi lần màn hình chỉ hiện <b>một nhóm</b> ảnh mặt. Máy tự gom các ảnh trông giống nhau vào một nhóm, bạn kiểm tra lại.</li>
+      <li>Nếu <b>tất cả là cùng một người</b>: bấm <b>Người mới</b> (phím N), hoặc <b>Giống người đã gán</b> (phím S) rồi bấm vào khuôn mặt đúng.</li>
+      <li>Nếu <b>lẫn người khác</b> (phím M): bấm vào những ô KHÔNG thuộc nhóm, rồi bấm "Tách ra". Phần còn lại làm như bước 2.</li>
+      <li>Giảng viên, người ngoài lớp: <b>Không phải sinh viên</b> (G). Không nhìn rõ: <b>Không chắc</b> (B). Bấm nhầm: <b>Hoàn tác</b> (Z).</li>
     </ol>
-    <p>Ví dụ: nhóm có 6 track, 5 track là cô áo xanh, 1 track là bạn khác. Bấm M, bấm vào track lạ, bấm "Tách ra", rồi bấm N cho 5 track còn lại. Không phải sinh viên (giảng viên...): G. Không chắc: B.</p>
+    <p>Mọi thao tác tự lưu ngay, góc trên bên phải sẽ hiện "Đã lưu". Có thể tắt trang và quay lại lúc nào cũng được.</p>
   </details>
   <div class="bar">
     Lớp <select id="cls"></select>
@@ -35,22 +37,47 @@
   </div>
   <div id="lbody"></div>
   <div id="lbtns" class="btns">
-    <button data-a="new">Một người, SV mới <kbd>N</kbd></button>
-    <button data-a="same">Một người, giống SV đã có… <kbd>S</kbd></button>
-    <button data-a="mix">Lẫn nhiều người <kbd>M</kbd></button>
-    <button data-a="notstudent">Không phải SV / giảng viên <kbd>G</kbd></button>
-    <button data-a="skip">Không rõ, bỏ qua <kbd>B</kbd></button>
-    <button data-a="back" class="ghost">Quay lại <kbd>Z</kbd></button>
+    <button data-a="new" class="big">Cùng một người, người mới <kbd>N</kbd></button>
+    <button data-a="same" class="big">Giống người đã gán… <kbd>S</kbd></button>
+    <button data-a="mix" class="amber">Có lẫn người khác, tách ra <kbd>M</kbd></button>
+    <button data-a="notstudent" class="gray">Không phải sinh viên <kbd>G</kbd></button>
+    <button data-a="skip" class="gray">Không chắc <kbd>B</kbd></button>
+    <button data-a="back" class="ghost">Hoàn tác <kbd>Z</kbd></button>
   </div>
   <div id="mixbar" class="btns" hidden>
     <span id="mixtxt"></span>
-    <button id="mixgo">Tách ra <kbd>Enter</kbd></button>
+    <button id="mixgo" class="amber">Tách các ô đã chọn ra <kbd>Enter</kbd></button>
     <button id="mixcancel" class="ghost">Hủy <kbd>Esc</kbd></button>
   </div>
 </section>
 
+<section id="paneD" hidden>
+  <div class="bar" id="dbar">
+    <b id="dfid"></b><span id="dprog"></span><span id="dcnt"></span><span id="dsel"></span>
+  </div>
+  <details class="help" id="dhelp">
+    <summary>Cách làm (bấm để mở)</summary>
+    <p>Kéo chuột trên chỗ trống để <b>vẽ khung quanh mỗi khuôn mặt</b>, kể cả mặt nhỏ, mờ hoặc nghiêng. Kéo khung để di chuyển, kéo ô vuông nhỏ ở cạnh/góc để đổi cỡ.
+    Lăn chuột để phóng to, giữ Space và kéo để dịch ảnh. Khi đã vẽ hết mặt trong ảnh (ảnh không có mặt nào thì cũng được), bấm <b>Xong ảnh này</b> (Enter). Ảnh tự lưu sau mỗi thay đổi.</p>
+  </details>
+  <div id="dcv"><canvas id="dc"></canvas></div>
+  <div id="dbtns" class="btns">
+    <button id="dprev" class="ghost">Ảnh trước <kbd>P</kbd></button>
+    <button id="ddone" class="big">Xong ảnh này, sang ảnh sau <kbd>Enter</kbd></button>
+    <button id="dnext" class="ghost">Bỏ qua, ảnh chưa xong kế tiếp <kbd>J</kbd></button>
+    <button id="ddel" class="gray">Xóa khung đang chọn <kbd>Del</kbd></button>
+    <button data-f="occluded" class="flag">Bị che <kbd>1</kbd></button>
+    <button data-f="profile" class="flag">Nghiêng <kbd>2</kbd></button>
+    <button data-f="uncertain" class="flag">Không chắc <kbd>3</kbd></button>
+    <button data-f="too_small" class="flag">Quá nhỏ <kbd>4</kbd></button>
+    <button id="dundo" class="ghost">Hoàn tác <kbd>Ctrl+Z</kbd></button>
+    <button id="dfit" class="ghost">Vừa khung <kbd>F</kbd></button>
+  </div>
+</section>
+
 <div id="pick" class="modal" hidden><div class="box">
-  <h3>Chọn SV đã có <button id="pickclose" class="ghost">Đóng (Esc)</button></h3>
+  <h3>Đây là người đã gán nào? <button id="pickclose" class="ghost">Đóng (Esc)</button></h3>
+  <p class="hint">Bấm vào khuôn mặt đúng. Chữ dưới ảnh là mã người và số lượt đã gán.</p>
   <div id="pickgrid"></div></div></div>
 <div id="zoom" class="modal" hidden><img id="zoomimg" alt=""></div>
-<script src="/app.js"></script></body></html>
+<script src="/app.js"></script><script src="/det.js"></script></body></html>

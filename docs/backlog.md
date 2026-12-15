@@ -2,6 +2,10 @@
 
 One entry per decision: what, why, source, how to undo. Newest first.
 
+## 2026-12-16 overnight run 2
+
+- NEEDS APPROVAL: protocol draft uses the gallery pose gate (main values) and B4 n_min=3, gap 0 as the primary rule, with B2 and FAD hits=3 next to it. Why: on the class_1 pilot it keeps B2's confirmations (49) with fewer false attendances on other classes (1 vs 11); the user was asked and had not answered. Chosen after seeing pilot and negatives, stated in the draft. Undo: revert the protocol commit before the tag; B2 stays implemented and reported.
+
 ## 2026-12-15 overnight run
 
 - Gallery pose gate (clean_gallery --pose_csv) added as step 0, off by default; main values score 0.30, |yaw| 1.0, height 0.45-2.5, fixed from montages before any replay. Not adopted yet: user decides. Undo: do not pass --pose_csv.
