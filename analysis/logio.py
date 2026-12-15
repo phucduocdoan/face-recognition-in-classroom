@@ -29,9 +29,10 @@ def load_log(log_dir, camera):
 def list_logs(root):
     """Yields (log_dir, camera) for every <camera>.csv under root that has its .npy and .json."""
     for csv_path in sorted(Path(root).rglob('*.csv')):
-        stem = csv_path.with_suffix('')
-        if stem.with_suffix('.npy').exists() and stem.with_suffix('.json').exists():
-            yield csv_path.parent, csv_path.stem
+        cam = csv_path.name[:-len('.csv')]  # camera names contain dots (CAM_05__084324.053)
+        d = csv_path.parent
+        if (d / f'{cam}.npy').exists() and (d / f'{cam}.json').exists():
+            yield d, cam
 
 
 def write_fake_log(log_dir, camera, identities, n_tracks=10, faces_per_track=20, fps=25.0,

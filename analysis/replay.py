@@ -128,6 +128,7 @@ class LogData:
         self.n_total = len(faces)
         keep = np.ones(len(faces), bool) if keep_unaligned else faces["aligned"].to_numpy() == 1
         self.faces = faces[keep].reset_index(drop=True)
+        self.rows = np.flatnonzero(keep)  # row numbers in the camera's csv/npy
         self.emb = emb[keep]
         self.time = self.faces["time_sec"].to_numpy(float) + offset
         self.track = self.faces["track_id"].to_numpy(int)
@@ -161,6 +162,38 @@ def observations(logs, rule, p):
                 )
             )
     return out, acc_total, labels
+
+
+def accepted_faces(lg, session, rule, p):
+    """The faces a rule accepts in one log: one row per face with its candidate identity.
+
+    Columns: session, camera, row (csv row), frame, track_id, time (log time + offset), label,
+    score, second_score, vote_ratio, rule, top_k, tau, delta, rho. Used to trace a confirmation
+    back to the faces (and tracks) that caused it.
+    """
+    st = lg.stats(int(p["top_k"]))
+    tau, delta, rho = norm_params(rule, p)
+    m = accepted_mask(st, tau, delta, rho)
+    f = lg.faces[m]
+    return pd.DataFrame(
+        dict(
+            session=session,
+            camera=lg.camera,
+            row=lg.rows[m],
+            frame=f["frame"].to_numpy(),
+            track_id=lg.track[m],
+            time=lg.time[m],
+            label=st["cand"][m],
+            score=st["score"][m],
+            second_score=st["second"][m],
+            vote_ratio=st["vote"][m],
+            rule=rule,
+            top_k=int(p["top_k"]),
+            tau=tau,
+            delta=delta,
+            rho=rho,
+        )
+    )
 
 
 def confirm(rule, obs, p, interval):
@@ -228,9 +261,10 @@ def param_points(rules, grid):
     return points
 
 
-def replay(gallery, entries, points, keep_unaligned=False, interval=None):
+def replay(gallery, entries, points, keep_unaligned=False, interval=None, accepted_out=None):
     """Replays points = [(rule, params)] on entries = [dict(log_dir, camera, session, offset_sec,
-    negative)]. Returns a DataFrame with one row per camera and one 'ALL' row per session."""
+    negative)]. Returns a DataFrame with one row per camera and one 'ALL' row per session.
+    If accepted_out is a list, the accepted_faces table of every (camera, point) is appended."""
     sessions = {}
     for e in entries:
         sessions.setdefault(e["session"], []).append(e)
@@ -246,6 +280,8 @@ def replay(gallery, entries, points, keep_unaligned=False, interval=None):
                 rows.append(
                     result_row(session, lg.camera, rule, p, [lg], negative, interval or lg.interval)
                 )
+                if accepted_out is not None:
+                    accepted_out.append(accepted_faces(lg, session, rule, p))
             rows.append(
                 result_row(
                     session,
@@ -325,6 +361,10 @@ def main(argv=None):
         help="keep faces that were not aligned (the paper drops them)",
     )
     ap.add_argument("--interval", type=float, help="seconds covered by one B3 observation")
+    ap.add_argument(
+        "--dump_accepted",
+        help="also write the accepted faces (one row per face, see accepted_faces) to this CSV",
+    )
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     if not (a.logs or a.mapping):
@@ -350,9 +390,13 @@ def main(argv=None):
             grid[name] = _floats(v, int if name in ("top_k", "n_min") else float)
     entries = read_entries(a.logs, a.mapping, a.negative)
     gallery = Gallery.from_files(a.index, a.labels)
-    df = replay(gallery, entries, param_points(rules, grid), a.keep_unaligned, a.interval)
+    acc = [] if a.dump_accepted else None
+    df = replay(gallery, entries, param_points(rules, grid), a.keep_unaligned, a.interval, acc)
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     df.to_csv(a.out, index=False)
+    if acc is not None:
+        Path(a.dump_accepted).parent.mkdir(parents=True, exist_ok=True)
+        pd.concat(acc, ignore_index=True).to_csv(a.dump_accepted, index=False)
     print(f"{len(df)} rows -> {a.out}")
 
 

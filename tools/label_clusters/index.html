@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Cluster review</title>
+<style>
+body{margin:0;font:13px system-ui,sans-serif;background:#222;color:#ddd}
+#bar{position:sticky;top:0;z-index:5;padding:6px 10px;background:#333;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+.cl{margin:8px;padding:6px;background:#2d2d2d;border:2px solid #444;border-radius:4px}
+.cl.sel{border-color:#6af}.cl.named{border-left:6px solid #7d7}
+.hd{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:4px}
+.grp{margin:2px 0}.grp small{color:#999;margin-right:6px}
+.tr{display:inline-block;margin:2px;padding:2px;background:#383838;border:2px solid transparent;vertical-align:top;cursor:pointer}
+.tr.sel{border-color:#fc4}.tr.not_student{opacity:.35}.tr.unsure{outline:2px dashed #e88}
+.tr img{width:56px;height:56px;object-fit:cover;display:block;float:left}
+.tr .n{font-size:10px;color:#999;clear:both;text-align:center}
+input,select,button{font:inherit}input.id{width:52px}.ok{color:#7d7}.no{color:#e88}
+</style></head><body>
+<div id="bar">Class <select id="cls"></select>
+<span id="info"></span><span id="st" class="ok"></span>
+<label><input type="checkbox" id="hideNamed"> hide named</label>
+<label><input type="checkbox" id="onlyMulti"> only multi-session</label>
+<span><button id="prev">&lt; prev</button> <span id="pg"></span> <button id="next">next &gt;</button>
+<select id="per"><option>5</option><option selected>10</option><option>20</option><option>50</option></select>/page</span>
+<span>Click a cluster header or tracks to select. Tracks: <button id="mv">move to cluster...</button>
+<button id="ns">not a student</button> <button id="un">unsure</button> <button id="cs">clear flag</button>
+<button id="nw">to new cluster</button> <button id="clr">deselect</button></span></div>
+<div id="main"></div>
+<script>
+const $=id=>document.getElementById(id);
+let page=0, cls='', T=[], selT=new Set(), selC=null, saveT=null, dirty=false;
+const tk=t=>t.log_dir+'|'+t.camera+'|'+t.track_id;
+async function api(p,o){const r=await fetch(p,o);if(!r.ok)throw new Error(p+' '+r.status);return r.json();}
+async function init(){
+  const cs=await api('/api/classes'); $('cls').innerHTML=cs.map(c=>'<option>'+c+'</option>').join('');
+  $('cls').value=localStorage.getItem('cls')||cs[0]; $('cls').onchange=load; await load();
+}
+async function load(){cls=$('cls').value;localStorage.setItem('cls',cls);T=await api('/api/state?cls='+cls);selT.clear();selC=null;page=0;render();}
+function clusters(){const m=new Map();for(const t of T){if(!m.has(t.cluster))m.set(t.cluster,[]);m.get(t.cluster).push(t);}
+  return [...m.entries()].sort((a,b)=>b[1].length-a[1].length);}
+function idOf(ts){return (ts.find(t=>t.identity)||{}).identity||'';}
+function render(){
+  const cl=clusters(); const named=cl.filter(([c,ts])=>idOf(ts)).length;
+  const main=$('main'); main.innerHTML='';
+  const vis=cl.filter(([c,ts])=>!($('hideNamed').checked&&idOf(ts))&&!($('onlyMulti').checked&&new Set(ts.map(t=>t.log_dir)).size<2));
+  const per=+$('per').value, np=Math.max(1,Math.ceil(vis.length/per)); page=Math.min(Math.max(page,0),np-1);
+  $('pg').textContent='page '+(page+1)+'/'+np+' ('+vis.length+' clusters shown)';
+  // the selected cluster stays visible on every page so "merge here" works across pages
+  const shown=vis.slice(page*per,(page+1)*per); const sc=selC&&vis.find(([c])=>c===selC);
+  if(sc&&!shown.includes(sc))shown.unshift(sc);
+  for(const [c,ts] of shown){
+    const id=idOf(ts), sess=new Set(ts.map(t=>t.log_dir));
+    const d=document.createElement('div'); d.className='cl'+(c===selC?' sel':'')+(id?' named':'');
+    const h=document.createElement('div'); h.className='hd';
+    h.innerHTML='<b>'+c+'</b><span>'+ts.length+' tracks, '+sess.size+' sessions</span>';
+    const inp=document.createElement('input'); inp.className='id'; inp.value=id; inp.placeholder=cls+'01';
+    inp.onchange=()=>{const v=inp.value.trim().toUpperCase();
+      if(v&&!/^[A-Z][0-9]{2,3}$/.test(v)||v&&v[0]!==cls[0]){alert('ID like '+cls+'01');inp.value=id;return;}
+      for(const t of ts)t.identity=v; changed(); render();};
+    h.appendChild(inp);
+    const b=(txt,f)=>{const x=document.createElement('button');x.textContent=txt;x.onclick=f;h.appendChild(x);};
+    b('select',()=>{selC=c;render();});
+    b('merge selected cluster here',()=>{ if(!selC||selC===c){alert('Click "select" on another cluster first');return;}
+      const idd=id||idOf(T.filter(t=>t.cluster===selC)); for(const t of T)if(t.cluster===selC)t.cluster=c;
+      for(const t of T)if(t.cluster===c)t.identity=idd; selC=null; changed(); render();});
+    b('select all tracks',()=>{for(const t of ts)selT.add(tk(t));render();});
+    d.appendChild(h);
+    const by={}; for(const t of ts){(by[t.log_dir+' '+t.camera]=by[t.log_dir+' '+t.camera]||[]).push(t);}
+    for(const k of Object.keys(by).sort()){
+      const g=document.createElement('div'); g.className='grp'; g.innerHTML='<small>'+k+'</small>';
+      for(const t of by[k]){
+        const e=document.createElement('span'); e.className='tr '+t.status+(selT.has(tk(t))?' sel':'');
+        e.title='track '+t.track_id+', '+t.n_faces+' faces';
+        const im=t.crops.slice(0,2).map(f=>'<img loading="lazy" decoding="async" width="56" height="56" src="/crops/'+cls+'/'+encodeURIComponent(f)+'">').join('');
+        e.innerHTML=im+'<div class="n">#'+t.track_id+' ('+t.n_faces+')</div>';
+        e.onclick=()=>{const q=tk(t);selT.has(q)?selT.delete(q):selT.add(q);render();};
+        g.appendChild(e);
+      }
+      d.appendChild(g);
+    }
+    main.appendChild(d);
+  }
+  $('info').textContent=T.length+' tracks, '+cl.length+' clusters, '+named+' named, '+selT.size+' tracks selected';
+}
+function sel(){return T.filter(t=>selT.has(tk(t)));}
+function flag(s){for(const t of sel())t.status=s; selT.clear(); changed(); render();}
+$('ns').onclick=()=>flag('not_student'); $('un').onclick=()=>flag('unsure'); $('cs').onclick=()=>flag('');
+$('prev').onclick=()=>{page--;render();scrollTo(0,0);}; $('next').onclick=()=>{page++;render();scrollTo(0,0);};
+$('per').onchange=()=>{page=0;render();};
+$('clr').onclick=()=>{selT.clear();selC=null;render();};
+$('nw').onclick=()=>{const n=T.map(t=>+t.cluster.slice(1)).reduce((a,b)=>Math.max(a,b),0)+1;
+  for(const t of sel()){t.cluster='s'+String(n).padStart(3,'0');t.identity='';} selT.clear();changed();render();};
+$('mv').onclick=()=>{const v=prompt('Target: cluster name (e.g. c003) or ID (e.g. '+cls+'02)');if(!v)return;
+  const u=v.trim(); let tgt=u.toLowerCase(), cl=clusters();
+  let ts=T.filter(t=>t.cluster===tgt);
+  if(!ts.length){ts=T.filter(t=>t.identity===u.toUpperCase());tgt=ts.length?ts[0].cluster:null;}
+  if(!tgt){alert('No such cluster or ID');return;}
+  const id=idOf(T.filter(t=>t.cluster===tgt));
+  for(const t of sel()){t.cluster=tgt;t.identity=id;} selT.clear();changed();render();};
+$('hideNamed').onchange=$('onlyMulti').onchange=()=>{page=0;render();};
+function changed(){dirty=true;$('st').textContent='unsaved';$('st').className='no';clearTimeout(saveT);saveT=setTimeout(save,800);}
+async function save(){
+  const rows=T.map(t=>({log_dir:t.log_dir,camera:t.camera,track_id:t.track_id,cluster:t.cluster,identity:t.identity,status:t.status}));
+  try{await api('/api/labels?cls='+cls,{method:'PUT',body:JSON.stringify(rows)});dirty=false;
+    for(const t of T)t.cluster=t.cluster.replace(/^c/,'s'); $('st').textContent='saved';$('st').className='ok';render();}
+  catch(e){$('st').textContent='SAVE FAILED '+e.message;$('st').className='no';}
+}
+window.onbeforeunload=()=>dirty?'unsaved':undefined;
+init();
+</script></body></html>

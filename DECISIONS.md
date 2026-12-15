@@ -4,8 +4,15 @@ Newest first within each area. One line each: the decision, why, date.
 
 ## Paper strategy
 
+- Confirmatory cross-session test on three recurring classes found by track recurrence (good tracks, cos>0.55): X = 10/07 morning, 15/07 morning, 17/07 morning; Y = 10/07 afternoon, 17/07 afternoon; Z = 11/07 afternoon, 16/07 afternoon (71-92% recurrence; class_1 recurs nowhere, max 27%). Enroll on the first session, test on later ones; protocol frozen (git tag) before any test result. Replaces the earlier 17/07-evening plan. (user, 2026-12-15)
+- Identity labels for X/Y/Z: cluster tracks by embedding (ArcFace + one non-ArcFace model), the user reviews/merges/splits on a 127.0.0.1 page; anonymous IDs per class (X01.., Y01.., Z01..); declare machine-suggested labels (R1.10). (user, 2026-12-15)
+- Leave-camera-out (R2.6) on X/Y/Z: each test camera with and without that camera in the gallery. (user, 2026-12-15)
+- Reconstructed gallery (gallery_src07, 10,513 vectors) replaces the lost paper gallery for all new 15/07 numbers (R1.2 matrix, baselines); declare it in paper + response letter. (user, 2026-12-15)
+- Annotator: the user labels (detection set + new-session tracks); declare it as not independent. (user, 2026-12-15)
+- Scope: >1 month, full plan incl. leave-camera-out (R2.6), a prior pipeline baseline, full reproducibility package. (user, 2026-12-15)
+- The paper gallery list is lost (user, 2026-12-15); rebuild it by matching each crop to its source clip (crop frame number + max cosine to that clip's log, cos>0.7) and keeping only the paper's gallery clips. Lands within 1% of the paper's counts (10,528 vs 10,629). Crops with ambiguous source (cos≤0.7) are left out so no test-clip crop can leak in. (2026-12-15)
 - Strategy A: keep 15/07 evening (class_1) as the exploratory/pilot study and add new evaluations with a protocol frozen before results are seen. Answers R1.1/R2.1. (2026-12-14)
-- Use unlabeled sessions first: (1) large open-set negative benchmark with the class_1 gallery against all other classes, (3) per-camera/time quality stats, (2) track-pair verification benchmark for embedder baselines; (4) a light positive test on 17/07 evening only by verifying system outputs, not labeling every track. (2026-12-14)
+- Use unlabeled sessions first: (1) large open-set negative benchmark with the class_1 gallery against all other classes, (3) per-camera/time quality stats, (2) track-pair verification benchmark for embedder baselines. (2026-12-14; positive test now the X/Y/Z cross-session plan above)
 
 ## Data
 

@@ -3,7 +3,16 @@ import pandas as pd
 import pytest
 
 from analysis.logio import random_identities, write_fake_log
-from analysis.replay import Gallery, LogData, accepted_mask, face_stats, main, param_points, replay
+from analysis.replay import (
+    Gallery,
+    LogData,
+    accepted_faces,
+    accepted_mask,
+    face_stats,
+    main,
+    param_points,
+    replay,
+)
 from core.decision import UNKNOWN, decide
 
 K = 5
@@ -45,6 +54,26 @@ def test_accept_matches_decide(world):
             assert (d.label != UNKNOWN) == bool(mask[i])
             if mask[i]:
                 assert d.label == st["cand"][i]
+
+
+def test_accepted_faces_dump(world):
+    pts = param_points(["B2"], dict(top_k=[K], tau=[0.5], delta=[0.1], rho=[0.6]))
+    acc = []
+    df = replay(world["gallery"], entries(world), pts, accepted_out=acc)
+    t = pd.concat(acc, ignore_index=True)
+    per_cam = df[df.camera != "ALL"].set_index("camera")
+    for cam, g in t.groupby("camera"):
+        assert len(g) == per_cam.loc[cam, "accepted_faces"]
+    assert set(t.label) == {"P0", "P1"} and (t.rule == "B2").all()
+    # rows point back at the csv: frame and track agree, and the best label is the true identity
+    raw = pd.read_csv(world["tmp"] / "a" / "cam_a.csv")
+    ta = t[t.camera == "cam_a"]
+    assert (raw.loc[ta.row, "frame"].to_numpy() == ta.frame.to_numpy()).all()
+    assert (raw.loc[ta.row, "track_id"].to_numpy() == ta.track_id.to_numpy()).all()
+    truth = world["truth_a"][ta.row.to_numpy()]
+    assert (ta.label.to_numpy() == np.array([f"P{i}" for i in truth])).all()
+    lg = LogData(world["gallery"], world["tmp"] / "a", "cam_a")
+    assert len(accepted_faces(lg, "s", "B0", dict(top_k=K, tau=0.5, delta=0.1, rho=0.6))) >= len(ta)
 
 
 def test_b2_confirms_enrolled_and_not_unknown_person(world):
@@ -137,6 +166,8 @@ def test_cli_with_mapping_and_files(world, tmp_path):
     out = tmp_path / "o" / "r.csv"
     main(
         [
+            "--dump_accepted",
+            str(tmp_path / "o" / "acc.csv"),
             "--mapping",
             str(tmp_path / "index.csv"),
             "--index",
