@@ -36,9 +36,21 @@ def track_key(r):
     return (r["log_dir"], r["camera"], str(r["track_id"]))
 
 
-def crop_files(crop_dir, r, k=8):
-    prefix = f"{r['log_dir']}__{r['camera']}__{r['track_id']}__"
-    return sorted(p.name for p in Path(crop_dir).glob(glob_escape(prefix) + "*.jpg"))[:k]
+def crop_index(crop_dir):
+    """Maps track prefix '<log_dir>__<camera>__<track_id>' to its sorted crop names (one listdir)."""
+    idx = {}
+    if Path(crop_dir).is_dir():
+        for name in sorted(os.listdir(crop_dir)):
+            if name.endswith(".jpg"):
+                idx.setdefault(name.rsplit("__", 1)[0], []).append(name)
+    return idx
+
+
+def crop_files(crop_dir, r, k=8, index=None):
+    prefix = f"{r['log_dir']}__{r['camera']}__{r['track_id']}"
+    if index is None:
+        index = crop_index(crop_dir)
+    return index.get(prefix, [])[:k]
 
 
 def glob_escape(s):
@@ -53,6 +65,7 @@ def load_state(data, cls):
     """
     d = Path(data) / cls
     saved = {track_key(r): r for r in read_csv(d / "labels.csv")}
+    cidx = crop_index(d / "crops")
     out = []
     for r in read_csv(d / "clusters.csv"):
         s = saved.get(track_key(r))
@@ -65,7 +78,7 @@ def load_state(data, cls):
                 "cluster": s["cluster"] if s else r["cluster"],
                 "identity": s["identity"] if s else "",
                 "status": s["status"] if s else "",
-                "crops": crop_files(d / "crops", r),
+                "crops": crop_files(d / "crops", r, index=cidx),
             }
         )
     return out
