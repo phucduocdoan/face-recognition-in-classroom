@@ -4,6 +4,8 @@ One entry per decision: what, why, source, how to undo. Newest first.
 
 ## 2026-12-15 overnight run
 
+- Re-embeds (Q, E, D) restricted to the sessions the analyses need (15/07 evening + X/Y/Z sessions): full corpus was ~7 h per model (~21 h total), 4x the estimate. Pair benchmark for other embedders then uses only pairs inside those sessions. Undo: rerun scripts/reembed.py without --sessions (resume keeps done logs).
+- Note: lane B4 ran a pattern kill (pgrep -f "while pgrep" | xargs kill) that killed three of its own old wait shells; it was told to kill by exact PID only from now on.
 - Audit verdict when no class has half the faces: plurality, ties to the worse class (wrong > unresolved > correct); protocol §8 says so. Undo: change verdict() in analysis/audit_confirmations.py and §8 before the tag.
 - Join rule uses "other classes ≤ 0.30" (protocol text) not "< 0.30". Undo: analysis/recurrence.py constant.
 - FAD sampling: fixed instants every 5 s on the clip clock, nearest logged frame within ~0.1 s, chosen before unaligned faces are dropped (faithful to the paper). FAD confirmation traced only to the hits on the track that reached --hits. Undo: sampled_mask in analysis/replay.py.

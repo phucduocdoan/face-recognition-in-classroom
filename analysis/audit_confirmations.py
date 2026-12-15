@@ -108,7 +108,7 @@ def face_class(labels, key, identity):
     status, ident = labels.get(key, ('', ''))
     if status == 'not_student':
         return 'wrong'
-    if status == 'empty' and ident:
+    if status in ('', 'empty') and ident:  # label tools write a blank status
         return 'correct' if ident == identity else 'wrong'
     return 'unresolved'
 

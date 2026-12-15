@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8"><title>Kiểm tra dữ liệu</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="/style.css"></head><body>
+<header>
+  <nav>
+    <button id="tabQ" class="tab on">Câu hỏi</button>
+    <button id="tabL" class="tab">Gán nhãn lớp X/Y/Z</button>
+  </nav>
+  <span id="saved"></span>
+</header>
+
+<section id="paneQ">
+  <div class="bar">
+    <span id="qcount"></span>
+    <label><input type="checkbox" id="onlyOpen"> Chỉ hiện câu chưa trả lời</label>
+    <span class="hint">Bấm vào ảnh để phóng to. Câu trả lời tự lưu.</span>
+  </div>
+  <div id="qlist"></div>
+</section>
+
+<section id="paneL" hidden>
+  <details class="help" open>
+    <summary>Cách làm (3 bước)</summary>
+    <ol>
+      <li>Nhìn các ảnh trong nhóm. Mỗi hàng ảnh là một track (một người đi qua camera).</li>
+      <li>Nếu tất cả là <b>một người</b>: bấm <b>SV mới</b> (N) nếu chưa gặp người này, hoặc <b>giống SV đã có</b> (S) rồi bấm vào khuôn mặt đúng.</li>
+      <li>Nếu <b>lẫn nhiều người</b> (M): bấm vào những track KHÔNG thuộc nhóm, bấm "Tách ra". Phần còn lại làm như bước 2.</li>
+    </ol>
+    <p>Ví dụ: nhóm có 6 track, 5 track là cô áo xanh, 1 track là bạn khác. Bấm M, bấm vào track lạ, bấm "Tách ra", rồi bấm N cho 5 track còn lại. Không phải sinh viên (giảng viên...): G. Không chắc: B.</p>
+  </details>
+  <div class="bar">
+    Lớp <select id="cls"></select>
+    <div id="prog"><div id="progfill"></div></div><span id="progtxt"></span>
+  </div>
+  <div id="lbody"></div>
+  <div id="lbtns" class="btns">
+    <button data-a="new">Một người, SV mới <kbd>N</kbd></button>
+    <button data-a="same">Một người, giống SV đã có… <kbd>S</kbd></button>
+    <button data-a="mix">Lẫn nhiều người <kbd>M</kbd></button>
+    <button data-a="notstudent">Không phải SV / giảng viên <kbd>G</kbd></button>
+    <button data-a="skip">Không rõ, bỏ qua <kbd>B</kbd></button>
+    <button data-a="back" class="ghost">Quay lại <kbd>Z</kbd></button>
+  </div>
+  <div id="mixbar" class="btns" hidden>
+    <span id="mixtxt"></span>
+    <button id="mixgo">Tách ra <kbd>Enter</kbd></button>
+    <button id="mixcancel" class="ghost">Hủy <kbd>Esc</kbd></button>
+  </div>
+</section>
+
+<div id="pick" class="modal" hidden><div class="box">
+  <h3>Chọn SV đã có <button id="pickclose" class="ghost">Đóng (Esc)</button></h3>
+  <div id="pickgrid"></div></div></div>
+<div id="zoom" class="modal" hidden><img id="zoomimg" alt=""></div>
+<script src="/app.js"></script></body></html>

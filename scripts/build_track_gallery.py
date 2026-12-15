@@ -53,7 +53,8 @@ def read_labels(path):
             raise SystemExit(f'{path}: missing column {c}')
     df['log_dir'] = df.log_dir.map(lambda p: Path(p).name)
     df['track_id'] = df.track_id.astype(int)
-    df['labelled'] = (df.status.str.strip() == 'empty') & (df.identity.str.strip() != '')
+    # the label tools write a blank status for a plain label; 'empty' is accepted too
+    df['labelled'] = df.status.str.strip().isin(['', 'empty']) & (df.identity.str.strip() != '')
     return df
 
 

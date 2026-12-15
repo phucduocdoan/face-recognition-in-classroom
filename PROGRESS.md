@@ -17,12 +17,12 @@ Revise and extend the IJIES paper (strategy A, see DECISIONS.md) using all downl
 
 ## Now
 
-- OVERNIGHT RUN (user, 2026-12-15 12:10): implement the confirmatory protocol TODOs, rerun clustering/recurrence after the queue, negative benchmark + quality + pairs, embedder re-embeds; commit locally per batch, no push. Backlog: docs/backlog.md. Brief: docs/overnight_brief.md. Batch A committed (f7bb2ed, c61ffa2). Batch B running (14:10): B4 GPU re-embeds QCFace, E, D then pairs + cluster agreement.
+- OVERNIGHT RUN (user, 2026-12-15 12:10): implement the confirmatory protocol TODOs, rerun clustering/recurrence after the queue, negative benchmark + quality + pairs, embedder re-embeds; commit locally per batch, no push. Backlog: docs/backlog.md. Brief: docs/overnight_brief.md. Batch A committed (f7bb2ed, c61ffa2). E1 (R1.9 runner-up + temporal-rule sensitivity, exploratory) and E2 (R1.2 gallery×calibration matrix) running. Batch B running (14:10): B4 GPU re-embeds QCFace, E, D restricted to 15/07 evening + X/Y/Z sessions (full corpus was ~7 h/model), then pairs + cluster agreement.
 
 - Extraction queue DONE 2026-12-15 14:22: 208/208 clips processed (203 ok, rest skipped as undecodable/empty), 208 rows in downloads/logs/index.csv.
 
 - Agents running (2026-12-15): S17 Fadhilla track-confirm baseline in analysis/replay; S18 QCFace preprocessing check (CPU).
-- Waiting on user: (a) names per row in downloads/results/gallery_source/inspect_id30_id18.jpg; (b) 17/07 evening sheets http://127.0.0.1:8896/ (python http.server on downloads/results/xsession_1707): ID 18 (21 tracks, cos up to 0.78) and ID 33 (cos 0.82) look like the same students to me; 44/377 good tracks ≥0.55. If confirmed, 17/07 evening is a partial-overlap session, not a clean negative.
+- Waiting on user: everything is on the review hub http://127.0.0.1:8890 (questions tab + labelling tab); old page 8897 still works (needed for the confirmatory test); a glance at the 7 negative false-attendance sheets downloads/results/negative/fa_sheet_*.jpg (are they class_1 students? my read: no); (a) names per row in downloads/results/gallery_source/inspect_id30_id18.jpg; (b) 17/07 evening sheets http://127.0.0.1:8896/ (python http.server on downloads/results/xsession_1707): ID 18 (21 tracks, cos up to 0.78) and ID 33 (cos 0.82) look like the same students to me; 44/377 good tracks ≥0.55. If confirmed, 17/07 evening is a partial-overlap session, not a clean negative.
 
 ## Next
 
@@ -36,6 +36,10 @@ Scope (user, 2026-12-15): >1 month, full plan. Decisions in DECISIONS.md "Paper 
 6. The user annotates the 144-frame detection set with tools/annotate (declared not independent).
 
 ## Done (since last commit)
+
+- U1 review hub http://127.0.0.1:8890 (tools/review_hub, scripts/make_review_questions.py → downloads/review/questions.json, 59 questions; answers → downloads/review/answers.json; labelling tab writes downloads/labels/<class>/labels.csv). Headless screenshots of both tabs show images. Fixed blank-status labels being ignored (tests/test_label_status.py). `pytest tests` → 183 passed.
+
+- Label page fix (committed 68dcf2d): /api/state globbed the ~10k-file crop folder once per track (~130 s, page showed no images); now one listdir per request: X/Y/Z state in 0.08-0.09 s; headless Chromium screenshot shows thumbnails. Server restarted on 127.0.0.1:8897.
 
 - B3 (downloads/results/negative/README.md): clean negative benchmark, 12 sessions, 3.45M faces, class_1 gallery_src07: B0 0 FA; B1 1 FA; B2=B3=B4 10 accepted faces, 6 false attendances in 4/12 sessions (FPIR 2.9e-6); FAD 11 accepted, 0 FA. 17/07 evening reported apart: B2 3,469 accepted faces, 4 IDs confirmed (returning students likely). Quality: CAM_02 39% faces <32 px, CAM_07 1.7%. Pairs (aligned, ArcFace): TAR@FAR 1e-2/1e-3/1e-4 = 0.756/0.503/0.244, EER 0.100; pair lists in downloads/results/negative/pairs_arcface*/. B2's 6 FA contradict the paper's 0 on other-class clips. F2 sheets (downloads/results/negative/fa_sheet_*.jpg): to me all look like different people (occluded/head-down, 33-64 px, scores 0.623-0.661 just above tau, often no runner-up in top-200) → real false attendances from single-face confirmation; IDs 20 and 34 attract most.
 

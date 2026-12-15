@@ -4,6 +4,8 @@ Newest first within each area. One line each: the decision, why, date.
 
 ## Paper strategy
 
+- Ethics info (R2.7): the user skips it for now (2026-12-15); the response letter keeps it as a TODO for the authors.
+- All user reviews go through one local web app (review hub, 127.0.0.1) with the questions, images and answer inputs built in; the cluster labelling page is redesigned to one cluster at a time with plain Vietnamese instructions (user: the old page was too hard). (2026-12-15)
 - Batch B (user, 2026-12-15 14:08): run autonomously (commit local, no push, backlog); order: recurrence + re-cluster X/Y/Z first so labelling can start, then negative benchmark/quality/pairs (CPU) alongside GPU re-embeds of QCFace, AdaFace (E) and ArcFace R100 (D) only; build a sheet of 17/07-evening tracks matching class_1 students for the user to confirm (possible cross-session test for class_1).
 - Protocol open questions (user, 2026-12-15): test-session tracks with ≥5 faces are clustered for labelling (Q2); baseline thresholds (QCFace, FAD, top-1) calibrated on the 15/07 pilot only, X/Y/Z stay fully confirmatory (Q7); no real roster for X/Y/Z: present = has a labelled track, stated in the paper (Q8). FAD params accepted as proposed: tau 0.62, sample interval 5 s (+0 s sensitivity), hits 3 (+2), prototype and full-gallery both reported, our tracker as approximation.
 - Overnight runs: commit locally on paper-v4 after each batch, never push (user, 2026-12-15). Self-made decisions go to docs/backlog.md.
