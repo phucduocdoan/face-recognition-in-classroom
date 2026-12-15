@@ -95,6 +95,34 @@ def test_zero_events_cluster_bound_and_known_absent():
     assert f["estimate"] == 0.0 and not np.isnan(f["ci_lo"])
 
 
+def test_zero_confirmations_with_empty_truth_gives_zero_rows_and_cis():
+    sess = {f"n{c}": ({}, True, 1000 * (c + 1), 0) for c in range(4)}
+    rep = pd.concat([replay_rows("B0", sess, tau=0.74), replay_rows("B2", sess, tau=0.62)])
+    empty = pd.DataFrame(columns=["session", "identity", "present", "cluster"])
+    res = stats.analyze(
+        rep, empty, [("B0", {"rule": "B0"}), ("B2", {"rule": "B2"})], n_boot=50
+    )
+    m = res["metrics"].set_index(["rule", "metric"])
+    for rule in ("B0", "B2"):
+        f = m.loc[(rule, "fpir")]
+        assert f["estimate"] == 0.0 and f["ci_lo"] == 0.0 and f["ci_hi"] == 0.0
+    z = res["zero_events"].set_index(["rule", "category"])
+    assert z.loc[("B0", "unknown_people"), "n_events"] == 0
+    assert z.loc[("B0", "unknown_people"), "n_clusters"] == 4
+    assert z.loc[("B0", "unknown_people"), "cluster_upper"] == pytest.approx(1 - 0.05 ** (1 / 4))
+    assert res["ttc"].loc[0, "n_pairs"] == 0
+    assert (res["coverage"]["coverage"].isna() | (res["coverage"]["coverage"] == 0)).all()
+
+
+def test_zero_confirmations_cli_with_empty_truth_file(tmp_path):
+    sess = {f"n{c}": ({}, True, 500, 0) for c in range(3)}
+    replay_rows("B0", sess, tau=0.74).to_csv(tmp_path / "r.csv", index=False)
+    (tmp_path / "t.csv").write_text("session,identity,present,cluster\n")
+    stats.main(["--replay", str(tmp_path / "r.csv"), "--truth", str(tmp_path / "t.csv"),
+                "--rule", "B0:rule=B0", "--n_boot", "30", "--out_dir", str(tmp_path / "o")])  # fmt: skip
+    assert (tmp_path / "o" / "metrics.csv").exists()
+
+
 def test_confirmed_but_absent_is_false_positive_and_event():
     rep = replay_rows("B2", {"s": ({"a": 1.0, "b": 2.0}, False, 0, 0)})
     res = stats.analyze(rep, truth_rows({"s": (["a"], ["b"])}), [("B2", {})], n_boot=20)

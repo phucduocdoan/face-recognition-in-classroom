@@ -267,6 +267,54 @@ def test_cli_with_mapping_and_files(world, tmp_path):
     assert len(df[df.camera == "ALL"]) == 2 * 2 * 2
 
 
+def test_cli_several_presets_equal_separate_runs(world, tmp_path):
+    import faiss, pickle
+
+    g = world["gallery"]
+    faiss.write_index(g.index, str(tmp_path / "g.index"))
+    with open(tmp_path / "g.pkl", "wb") as f:
+        pickle.dump(list(g.labels), f)
+    t = world["tmp"]
+    pd.DataFrame(
+        [
+            dict(log_dir=t / "a", camera="cam_a", session="s1"),
+            dict(log_dir=t / "n", camera="cam_n", session="neg", negative=True),
+        ]
+    ).to_csv(tmp_path / "index.csv", index=False)
+    base = ["--mapping", str(tmp_path / "index.csv"), "--index", str(tmp_path / "g.index"),
+            "--labels", str(tmp_path / "g.pkl"), "--top_k", str(K)]  # fmt: skip
+
+    def run(name, *extra):
+        main(base + list(extra) + ["--dump_accepted", str(tmp_path / f"{name}_acc.csv"),
+                                   "--out", str(tmp_path / f"{name}.csv")])  # fmt: skip
+        return pd.read_csv(tmp_path / f"{name}.csv"), pd.read_csv(tmp_path / f"{name}_acc.csv")
+
+    one, one_acc = run("one", "--preset", "paper_b0,paper_b2,paper_b4", "--rule", "FAD")
+    sep, sep_acc = [], []
+    for i, extra in enumerate((["--preset", "paper_b0"], ["--preset", "paper_b2"],
+                               ["--preset", "paper_b4"],
+                               ["--rule", "FAD"])):  # fmt: skip
+        d, a = run(f"s{i}", *extra)
+        sep.append(d)
+        sep_acc.append(a)
+    sep, sep_acc = pd.concat(sep), pd.concat(sep_acc)
+    assert set(one.rule) == {"B0", "B2", "B4", "FAD"}
+    key = ["session", "camera", "rule"]
+    pd.testing.assert_frame_equal(
+        one.sort_values(key).reset_index(drop=True),
+        sep.sort_values(key).reset_index(drop=True),
+        check_dtype=False,
+    )
+    akey = ["session", "camera", "rule", "row"]
+    pd.testing.assert_frame_equal(
+        one_acc.sort_values(akey).reset_index(drop=True),
+        sep_acc.sort_values(akey).reset_index(drop=True),
+        check_dtype=False,
+    )
+    with pytest.raises(SystemExit):
+        main(base + ["--preset", "nope", "--out", str(tmp_path / "x.csv")])
+
+
 def test_fad_sampling_instants_nearest_logged_frame():
     from types import SimpleNamespace
     from analysis.replay import sampled_mask

@@ -300,7 +300,11 @@ def rule_tables(sel, name, present, absent, clusters, audit=(), cluster_by="sess
                                ttc=conf.get(i, np.nan),
                                correct=i in P and i in C and i not in bad))  # fmt: skip
     table = pd.DataFrame([v for _, v in rows], columns=COLS, index=[c for c, _ in rows])
-    return table.groupby(level=0).sum(), pd.DataFrame(events)
+    # explicit columns: a rule with no confirmation and an empty truth has no events at all
+    ev_cols = ["session", "cluster", "identity", "present", "confirmed", "ttc", "correct"]
+    return table.groupby(level=0).sum(), pd.DataFrame(events, columns=ev_cols).astype(
+        dict(present=bool, confirmed=bool, correct=bool, ttc=float)
+    )
 
 
 def _align(tables):

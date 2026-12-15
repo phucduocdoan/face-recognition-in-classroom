@@ -416,8 +416,17 @@ def main(argv=None):
     )
     ap.add_argument("--index", required=True)
     ap.add_argument("--labels", required=True)
-    ap.add_argument("--preset", choices=sorted(PRESETS), help="default paper_b2 if no rule/tau")
-    ap.add_argument("--rule", help="comma list of B0..B4, FAD")
+    ap.add_argument(
+        "--preset",
+        help="comma list of presets (%s); one search per log serves all of them. "
+        "Default paper_b2 if no rule/tau" % ", ".join(sorted(PRESETS)),
+    )
+    ap.add_argument(
+        "--rule",
+        help="comma list of B0..B4, FAD. With one preset (or none) it replaces the preset's rule; "
+        "next to several presets it adds these rules with the default parameters (paper_b2 values) "
+        "so that e.g. --preset paper_b0,paper_b1,paper_b2 --rule FAD runs B0, B1, B2 and FAD",
+    )
     for name in ("tau", "delta", "rho", "top_k", "d_min", "n_min", "min_gap", "hits", "sample_interval"):
         ap.add_argument(f"--{name}", help="value or comma list (grid)")
     ap.add_argument(
@@ -446,8 +455,11 @@ def main(argv=None):
     if not (a.logs or a.mapping):
         ap.error("give --logs or --mapping")
 
-    base = dict(PRESETS[a.preset or "paper_b2"])
-    grid = {
+    presets = [x for x in (a.preset or "paper_b2").split(",") if x]
+    for x in presets:
+        if x not in PRESETS:
+            ap.error(f"unknown preset {x!r}; choose from {sorted(PRESETS)}")
+    grid0 = {
         "top_k": [200],
         "tau": [0.62],
         "delta": [0.20],
@@ -458,14 +470,30 @@ def main(argv=None):
         "hits": [3],  # FAD: paper value (confirm hits)
         "sample_interval": [5.0],  # FAD: paper value (seconds; 0 = every logged frame)
     }
-    grid.update({k: [v] for k, v in base.items() if k != "rule"})
-    rules = [base["rule"]]
-    if a.rule:
-        rules = a.rule.upper().split(",")
+    overrides = {}
     for name in PARAM_NAMES:
         v = getattr(a, name)
         if v is not None:
-            grid[name] = _floats(v, int if name in ("top_k", "n_min", "hits") else float)
+            overrides[name] = _floats(v, int if name in ("top_k", "n_min", "hits") else float)
+    # (rules, grid) per group; the points of all groups are concatenated and de-duplicated
+    groups = []
+    if a.rule and len(presets) == 1:
+        base = PRESETS[presets[0]]
+        groups.append((a.rule.upper().split(","), {**grid0, **{k: [v] for k, v in base.items() if k != "rule"}}))
+    else:
+        for x in presets:
+            base = PRESETS[x]
+            groups.append(([base["rule"]], {**grid0, **{k: [v] for k, v in base.items() if k != "rule"}}))
+        if a.rule:
+            groups.append((a.rule.upper().split(","), dict(grid0, **{k: [v] for k, v in PRESETS["paper_b2"].items() if k != "rule"})))
+    points, seen = [], set()
+    for rules, grid in groups:
+        for rule, p in param_points(rules, {**grid, **overrides}):
+            key = (rule, tuple(p.items()))
+            if key not in seen:
+                seen.add(key)
+                points.append((rule, p))
+    rules = sorted({r for r, _ in points})
     entries = read_entries(a.logs, a.mapping, a.negative)
     gallery = Gallery.from_files(a.index, a.labels)
     if a.fad_prototypes:
@@ -473,7 +501,7 @@ def main(argv=None):
             ap.error("--fad_prototypes needs --rule FAD alone (B0..B4 use every gallery vector)")
         gallery = prototype_gallery(gallery)
     acc = [] if a.dump_accepted else None
-    df = replay(gallery, entries, param_points(rules, grid), a.keep_unaligned, a.interval, acc)
+    df = replay(gallery, entries, points, a.keep_unaligned, a.interval, acc)
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     df.to_csv(a.out, index=False)
     if acc is not None:

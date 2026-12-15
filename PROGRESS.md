@@ -17,12 +17,12 @@ Revise and extend the IJIES paper (strategy A, see DECISIONS.md) using all downl
 
 ## Now
 
-- OVERNIGHT RUN (user, 2026-12-15 12:10): implement the confirmatory protocol TODOs, rerun clustering/recurrence after the queue, negative benchmark + quality + pairs, embedder re-embeds; commit locally per batch, no push. Backlog: docs/backlog.md. Brief: docs/overnight_brief.md. Batch A running: L1 (stats --cluster_by identity, recurrence, audit, cluster_agree), L2 (build_track_gallery, make_confirmatory_inputs, run_confirmatory, track_cluster test min_faces 5), S18 (QCFace preprocessing). Batch B after the queue: recurrence on new sessions, re-cluster X/Y/Z, negative benchmark + quality + pairs, then GPU re-embeds one at a time.
+- OVERNIGHT RUN (user, 2026-12-15 12:10): implement the confirmatory protocol TODOs, rerun clustering/recurrence after the queue, negative benchmark + quality + pairs, embedder re-embeds; commit locally per batch, no push. Backlog: docs/backlog.md. Brief: docs/overnight_brief.md. Batch A committed (f7bb2ed, c61ffa2). Batch B running (14:10): B4 GPU re-embeds QCFace, E, D then pairs + cluster agreement.
 
-- Extraction queue running in background (scripts/run_extract.py, 208 clips, ~12 h est. from 15:55 on 2026-12-14; class_1 15/07 evening first, then 16/06, then others). Monitor: `tail -f downloads/logs/run_extract.out`, downloads/logs/run_log.csv, downloads/logs/index.csv. Resume: rerun `.venv/bin/python scripts/run_extract.py` (skips clips with .json). Roll-call clips included (flag --skip_roll_call exists). 2026-12-15: queue died at 08:11 after 170/208 (session ended, no error); resumed 10:46, ~3 h left.
+- Extraction queue DONE 2026-12-15 14:22: 208/208 clips processed (203 ok, rest skipped as undecodable/empty), 208 rows in downloads/logs/index.csv.
 
 - Agents running (2026-12-15): S17 Fadhilla track-confirm baseline in analysis/replay; S18 QCFace preprocessing check (CPU).
-- Waiting on user: names per row in downloads/results/gallery_source/inspect_id30_id18.jpg.
+- Waiting on user: (a) names per row in downloads/results/gallery_source/inspect_id30_id18.jpg; (b) 17/07 evening sheets http://127.0.0.1:8896/ (python http.server on downloads/results/xsession_1707): ID 18 (21 tracks, cos up to 0.78) and ID 33 (cos 0.82) look like the same students to me; 44/377 good tracks ≥0.55. If confirmed, 17/07 evening is a partial-overlap session, not a clean negative.
 
 ## Next
 
@@ -36,6 +36,10 @@ Scope (user, 2026-12-15): >1 month, full plan. Decisions in DECISIONS.md "Paper 
 6. The user annotates the 144-frame detection set with tools/annotate (declared not independent).
 
 ## Done (since last commit)
+
+- B3 (downloads/results/negative/README.md): clean negative benchmark, 12 sessions, 3.45M faces, class_1 gallery_src07: B0 0 FA; B1 1 FA; B2=B3=B4 10 accepted faces, 6 false attendances in 4/12 sessions (FPIR 2.9e-6); FAD 11 accepted, 0 FA. 17/07 evening reported apart: B2 3,469 accepted faces, 4 IDs confirmed (returning students likely). Quality: CAM_02 39% faces <32 px, CAM_07 1.7%. Pairs (aligned, ArcFace): TAR@FAR 1e-2/1e-3/1e-4 = 0.756/0.503/0.244, EER 0.100; pair lists in downloads/results/negative/pairs_arcface*/. B2's 6 FA contradict the paper's 0 on other-class clips. F2 sheets (downloads/results/negative/fa_sheet_*.jpg): to me all look like different people (occluded/head-down, 33-64 px, scores 0.623-0.661 just above tau, often no runner-up in top-200) → real false attendances from single-face confirmation; IDs 20 and 34 attract most.
+
+- B2 (full logs): recurrence (downloads/results/recurrence/) assigns no extra session: 17/07 evening best class_1 0.34, 18/07 morning best Z 0.33, 25/07 morning best class_1 0.28 → protocol §2 and CLASSES unchanged. Re-clustered (enroll ≥10 faces, test ≥5): X 2272 tracks/143 clusters (74 multi-session), Y 3264/201 (53), Z 2986/136 (59). No labels.csv existed yet; old clusters.csv backed up in scratchpad bk/.
 
 (committed bb886e1)
 
