@@ -243,11 +243,13 @@ def parse_args_of(argv):
 def test_runner_specs_and_presets():
     import scripts.run_confirmatory as RC
     s = RC.rule_specs()
-    assert s[0].startswith("B4n3:") and "vote_norm" not in s[0]
-    vn = [x for x in s if "vote_norm" in x]
-    assert [x.split(":")[0] for x in vn] == ["B4n3vn", "B2vn"] and s[-2:] == vn
+    assert s[0].startswith("B4n3vn:") and "vote_norm=candidate" in s[0]  # the primary rule is the reference
+    assert RC.PRIMARY == "conf_b4_n3_vn" and PRESETS[RC.PRIMARY]["vote_norm"] == "candidate"
+    vn = [x for x in s if "vote_norm=candidate" in x]
+    assert [x.split(":")[0] for x in vn] == ["B4n3vn", "B2vn"] and s[-2:] == [x for x in s if x.split(":")[0] in ("B4n3", "B2vn")]
     assert "vote_norm=candidate" in dict(RC.RULES)["B4n3vn"] and "n_min=3" in dict(RC.RULES)["B4n3vn"]
-    assert not any("vote_norm" in x for x in RC.rule_specs(baseline=True))
-    assert [x.split(":")[0] for x in RC.rule_specs(which="primary")][-2:] == ["B4n3vn", "B2vn"]
-    assert [x.split(":")[0] for x in RC.rule_specs(which="primary")][:2] == ["B4n3", "B2"]
-    assert all(p in PRESETS for _, p in RC.VOTE_NORM_PRESETS)
+    assert "vote_norm=candidate" not in dict(RC.RULES)["B4n3"] and "vote_norm=candidate" not in dict(RC.RULES)["B2"]
+    assert sum("vote_norm=candidate" in x for x in RC.rule_specs(baseline=True)) == 1  # baselines: the primary rule
+    assert [x.split(":")[0] for x in RC.rule_specs(which="primary")][-2:] == ["B4n3", "B2vn"]
+    assert [x.split(":")[0] for x in RC.rule_specs(which="primary")][:2] == ["B4n3vn", "B2"]
+    assert all(p in PRESETS for _, p in RC.SECONDARY_PRESETS)

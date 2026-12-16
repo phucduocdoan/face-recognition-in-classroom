@@ -54,6 +54,11 @@ OTHER_CLIPS = ('UNIDENTIFIED__140846.805', 'UNIDENTIFIED__140020.698')
 OTHER_EMB = {'A': 'downloads/logs', 'Q': 'downloads/logs_emb/QCFace_ir100',
              'E': 'downloads/results/baseline_calib/emb_16jun/E', 'D': 'downloads/results/baseline_calib/emb_16jun/D'}
 CALIB_CLIPS = ('CAM_07__195019.394', 'CAM_07__195523.468')
+# Options of the ungated recalibration (defaults = the gated run of downloads/results/baseline_calib, unchanged):
+MANIFEST = GATE / 'manifest_src07mg.csv'  # kept crops that define the gallery
+A_ORIG = (GATE / 'gallery_src07mg.faiss', GATE / 'gallery_src07mg_labels.pkl')  # crop-embedding gallery of model A_orig
+VOTE = 'k'  # vote normalisation of the checks and of the pilot points (k | candidate)
+DROP_UNALIGNED = False  # gallery stage: keep only rows with aligned = 1
 K = 200
 EPS = 1e-9
 
@@ -103,7 +108,7 @@ def stage_gallery(a):
     mp_file = OUT / 'crop_row_map.csv'
     if mp_file.exists():
         raise SystemExit(f'{mp_file} exists; not overwriting')
-    man = pd.read_csv(GATE / 'manifest_src07mg.csv', dtype={'label': str})
+    man = pd.read_csv(MANIFEST, dtype={'label': str})
     paths = (GS / 'list_src07m.txt').read_text().split()
     Ec = load_emb(GS / 'emb_src07m.npy')
     pos = {p: i for i, p in enumerate(paths)}
@@ -138,7 +143,10 @@ def stage_gallery(a):
     kept.to_csv(mp_file, index=False)
     ok = kept[kept.mapped].copy()
     ok['row'] = ok.row.astype(int)
-    summ = dict(kept_crops=len(kept), mapped=int(kept.mapped.sum()), unmapped=int((~kept.mapped).sum()),
+    n_unaligned = int((ok.aligned == 0).sum())
+    if DROP_UNALIGNED:  # ungated gallery: the faces the X/Y/Z galleries take (aligned = 1)
+        ok = ok[ok.aligned == 1]
+    summ = dict(manifest=str(MANIFEST), dropped_unaligned=n_unaligned if DROP_UNALIGNED else 0, vectors_used=len(ok), kept_crops=len(kept), mapped=int(kept.mapped.sum()), unmapped=int((~kept.mapped).sum()),
                 mapped_unaligned=int((ok.aligned == 0).sum()), duplicate_rows=int(kept.dup_row.sum()),
                 min_cos=float(ok.cos.min()), mean_cos=float(ok.cos.mean()))
     for m, root in MODEL_ROOTS.items():
@@ -157,7 +165,7 @@ def load_gallery(model):
     """Gallery of a model: 'A_orig' is the gated crop-embedding gallery (gallery_src07mg), else the npz."""
     from analysis.replay import Gallery
     if model == 'A_orig':
-        return Gallery.from_files(GATE / 'gallery_src07mg.faiss', GATE / 'gallery_src07mg_labels.pkl')
+        return Gallery.from_files(*A_ORIG)
     z = np.load(OUT / f'gallery_{model}.npz', allow_pickle=True)
     return Gallery.from_arrays(z['emb'], [str(x) for x in z['labels']])
 
@@ -165,7 +173,7 @@ def load_gallery(model):
 # ------------------------------------------------------------------ calibration checks
 def face_stats(gal, emb, k=K):
     from analysis.replay import face_stats as fs
-    return fs(gal, emb, k) if len(emb) else dict(cand=np.array([], object), score=np.array([]),
+    return fs(gal, emb, k, VOTE) if len(emb) else dict(cand=np.array([], object), score=np.array([]),
                                                   second=np.array([]), vote=np.array([]))
 
 
@@ -361,6 +369,8 @@ def pilot_points(thr):
     """[(name, rule, params)] from {'B0': {tau}, 'B2': {tau, delta, rho}}: B0, B2, B4 n_min 3 (B2 point), FAD hits 3
     at the B2 tau and at the B0 tau (the protocol text says the B0 tau, run_confirmatory.py uses the B2 tau)."""
     base = dict(top_k=K, d_min=1.0, n_min=1, min_gap=0.0, hits=3, sample_interval=5.0)
+    if VOTE != 'k':
+        base['vote_norm'] = VOTE
     b0, b2 = thr['B0'], thr['B2']
     return [('B0', 'B0', {**base, 'tau': b0['tau'], 'delta': 0.0, 'rho': 0.0}),
             ('B2', 'B2', {**base, **{k: b2[k] for k in ('tau', 'delta', 'rho')}}),
@@ -464,9 +474,26 @@ def main(argv=None):
     c.add_argument('--variant', choices=['pilot', 'other16'], default='pilot')
     c.add_argument('--suffix', default='', help='added to the selected_<variant> file name (run models in parts)')
     p = sub.add_parser('pilot')
+    for s in (g, c, p):
+        s.add_argument('--out_dir', help='output folder (default downloads/results/baseline_calib)')
+    g.add_argument('--manifest', help='kept-crop manifest (default gallery_gate/manifest_src07mg.csv)')
+    g.add_argument('--drop_unaligned', action='store_true', help='keep only mapped rows with aligned = 1')
+    c.add_argument('--vote_norm', choices=['k', 'candidate'], default='k')
+    c.add_argument('--a_orig', nargs=2, metavar=('FAISS', 'LABELS_PKL'), help='crop gallery of model A_orig')
+    p.add_argument('--vote_norm', choices=['k', 'candidate'], default='k')
+    p.add_argument('--a_orig', nargs=2, metavar=('FAISS', 'LABELS_PKL'), help='crop gallery of model A_orig')
     p.add_argument('--thresholds', required=True)
     p.add_argument('--models', nargs='+', default=['Q', 'E', 'D'])
     a = ap.parse_args(argv)
+    global OUT, MANIFEST, A_ORIG, VOTE, DROP_UNALIGNED
+    if a.out_dir:
+        OUT = ROOT / a.out_dir
+    if getattr(a, 'manifest', None):
+        MANIFEST = ROOT / a.manifest
+    if getattr(a, 'a_orig', None):
+        A_ORIG = tuple(ROOT / x for x in a.a_orig)
+    VOTE = getattr(a, 'vote_norm', 'k')
+    DROP_UNALIGNED = getattr(a, 'drop_unaligned', False)
     {'gallery': stage_gallery, 'calibrate': stage_calibrate, 'pilot': stage_pilot}[a.stage](a)
 
 

@@ -4,6 +4,10 @@ Newest first within each area. One line each: the decision, why, date.
 
 ## Paper strategy
 
+- Primary rule for X/Y/Z: B4 n_min=3, gap 0, frozen tau/delta/rho/K, with the normalised vote (count / min(K, candidate's gallery vectors); preset conf_b4_n3_vn), NO gallery pose gate; frozen paper B2 reported next to it. Why: with the plain vote a student with < 160 gallery vectors can never be accepted; the useful part of the gate is already implied by aligned=1. Baselines use the same vote. (user, 2026-12-16)
+- Students with < 25 vectors in the gallery stay in the primary result and also get their own descriptive row; nobody is excluded for having few images. (user, 2026-12-16)
+- Labelling order: X first, the main agent checks it, then Y and Z; no result is computed until all three are labelled. (user, 2026-12-16)
+- The main agent may tag confirmatory-protocol-v1 locally once the protocol/code edits are in and the tests pass (no push). (user, 2026-12-16)
 - class_1 IDs 30 and 37 are the same student (user, 2026-12-15, review hub answers): merge 37 into 30 everywhere (gallery, track labels); the "ID 37 = non-enrolled latecomer" assumption was wrong. User answers in downloads/review/answers.json override crop-derived track labels for the tracks they cover (e.g. T07 track 2350, crop-labelled ID 6, is ID 30).
 - 17/07 evening: the user confirms IDs 18 and 33 (class_1) attend it; all other candidate matches are other people. (2026-12-15)
 - Ethics info (R2.7): the user skips it for now (2026-12-15); the response letter keeps it as a TODO for the authors.

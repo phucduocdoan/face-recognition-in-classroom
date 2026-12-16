@@ -11,6 +11,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+from analysis import stats as ST  # noqa: E402
 from analysis.logio import random_identities, write_fake_log  # noqa: E402
 from scripts import build_track_gallery as BTG  # noqa: E402
 from scripts import face_pose as FP  # noqa: E402
@@ -133,14 +134,17 @@ def test_restrict_replay():
 
 def test_rule_specs_first_is_the_primary_rule():
     s = RC.rule_specs()
-    assert s[0].startswith('B4n3:rule=B4,n_min=3') and len(s) == 6 + 8 + 2  # + the secondary B4n3vn, B2vn (last)
+    assert s[0].startswith('B4n3vn:rule=B4,n_min=3,vote_norm=candidate') and len(s) == 6 + 8 + 2  # + secondary B4n3, B2vn
     assert len({x.split(':')[0] for x in s}) == len(s)
-    assert [x.split(':')[0] for x in RC.rule_specs(baseline=True)[:3]] == ['B4n3', 'B2', 'B0']
+    assert [x.split(':')[0] for x in s[-2:]] == ['B4n3', 'B2vn'] and RC.PRIMARY == 'conf_b4_n3_vn'
+    assert [x.split(':')[0] for x in RC.rule_specs(baseline=True)[:3]] == ['B4n3vn', 'B2', 'B0']
+    assert 'vote_norm=candidate' in RC.rule_specs(baseline=True)[0]  # baselines run the same primary rule
     assert len(RC.rule_specs(baseline=True)) == 3 + 8
     p = RC.rule_specs(which='primary')
-    assert p[:2] == ['B4n3:rule=B4,n_min=3,gallery=full', 'B2:rule=B2,gallery=full'] and len(p) == 3 + 2
+    assert p[:2] == ['B4n3vn:rule=B4,n_min=3,vote_norm=candidate,gallery=full', 'B2:rule=B2,gallery=full']
+    assert len(p) == 3 + 2
     assert p[2].startswith('FAD_h3_s5:rule=FAD,hits=3,sample_interval=5')
-    assert [x.split(':')[0] for x in p[3:]] == ['B4n3vn', 'B2vn']
+    assert [x.split(':')[0] for x in p[3:]] == ['B4n3', 'B2vn']
 
 
 def test_stats_refused_without_cluster_by(monkeypatch, tmp_path):
@@ -155,7 +159,7 @@ def test_end_to_end(world, tmp_path):
     out = tmp_path / 'out'
     RC.main(['--classes', 'X', '--classes_json', str(cfg), '--labels_root', str(world / 'labels'),
              '--logs', str(world / 'logs'), '--index', str(world / 'index.csv'), '--out_root', str(out),
-             '--n_boot', '40', '--dev_session_clusters', '--no_pose_gate'])
+             '--n_boot', '40', '--dev_session_clusters'])  # no gate flag: the gate is off by default
     rep = pd.read_csv(out / 'replay_all.csv')
     assert set(rep.preset) == {f'paper_b{i}' for i in range(5)} | {'fad', 'conf_b4_n3', 'conf_b4_n3_vn', 'conf_b2_vn'}
     vn = rep[rep.preset.isin(['conf_b4_n3_vn', 'conf_b2_vn'])]  # secondary rows, own variant column
@@ -173,7 +177,7 @@ def test_end_to_end(world, tmp_path):
     assert {'X01', 'X02', 'X03'} <= ids and not ids & {'X90', 'X91'}  # present students found, strangers not
     lco = pd.read_csv(out / 'replay_lco.csv')  # SER1 and SER2 are seen cameras, SER3 is not
     assert set(lco.gallery) == {'full', 'lco'} and set(lco.lco_serial) == {'SER1', 'SER2'}
-    assert set(lco.preset) == {'conf_b4_n3', 'paper_b2'}
+    assert set(lco.preset) == {'conf_b4_n3_vn', 'paper_b2'}  # the primary rule and the paper rule
     assert (out / 'X/gallery_lco_SER2/index.faiss').exists()
     t = pd.read_csv(out / 'truth_lco.csv')
     assert 'X04' not in set(t[t.session.str.endswith('|SER2')].identity)  # X04 was only on SER2
@@ -187,9 +191,20 @@ def test_end_to_end(world, tmp_path):
     assert (out / 'stats_sessions/X_t1').exists() and (out / 'summary_all.csv').exists()
     info = json.loads((out / 'run_info.json').read_text())
     assert info['commit'] and info['statistics_run'] is True and info['pose_gate'] is None
+    assert info['pose_gate_on'] is False and not (out / 'X/gallery_full_src/landmarks.csv').exists()  # no gate, no video
+    params = json.loads((out / 'X/gallery_full/params_v1.json').read_text())
+    assert 'pose_min_score' not in params or params['pose_min_score'] is None
+    assert (out / 'low_vector_table.csv').exists()
+    lv = pd.read_csv(out / 'low_vector_table.csv')
+    assert set(lv['class']) == {'X', 'ALL'} and set(lv.rule) == {'B4n3vn', 'B2'} and len(lv) == 4
+    for spec in RC.rule_specs():  # every rule picks exactly one row per session: no vote_norm k/candidate mixing
+        sel = ST.select_rows(rep[rep.level == 'session'], ST.parse_spec(spec)[1])
+        assert set(sel.vote_norm) == {'candidate' if 'vote_norm=candidate' in spec else 'k'}
     assert (out / 'probes/face_rates.csv').exists() and (out / 'probes/nonenrolled_probes.csv').exists()
     assert (out / 'stats_pooled/metrics.csv').exists()
     assert {'B4n3', 'B2vn', 'B4n3vn'} <= set(pd.read_csv(out / 'stats_pooled/metrics.csv').rule)
+    d = pd.read_csv(out / 'stats_pooled/diffs.csv')
+    assert set(d.reference) == {'B4n3vn'}  # the primary rule is the reference of the paired differences
     for f in ('accepted_all.csv', 'audit_all.csv'):  # accepted / audit rows carry the variant
         t = pd.read_csv(out / f)
         assert 'vote_norm' in t.columns or f == 'audit_all.csv'
@@ -212,7 +227,8 @@ def test_end_to_end_with_pose_gate(world, tmp_path):
     out = tmp_path / 'out'
     RC.main(['--classes', 'X', '--classes_json', str(cfg), '--labels_root', str(world / 'labels'),
              '--logs', str(world / 'logs'), '--index', str(world / 'index.csv'), '--out_root', str(out),
-             '--landmarks_root', str(root0), '--set', 'primary', '--n_boot', '40', '--dev_session_clusters'])
+             '--landmarks_root', str(root0), '--set', 'primary', '--n_boot', '40', '--dev_session_clusters',
+             '--pose_gate'])
     counts = pd.read_csv(out / 'X/gallery_full/step_counts_v1.csv')
     assert counts.set_index('step').dropped['pose'] > 0  # the gate removed the faces without landmarks
     params = json.loads((out / 'X/gallery_full/params_v1.json').read_text())
@@ -222,9 +238,10 @@ def test_end_to_end_with_pose_gate(world, tmp_path):
     assert set(rep.preset) == {'conf_b4_n3', 'paper_b2', 'fad', 'conf_b4_n3_vn', 'conf_b2_vn'}
     fad = rep[(rep.camera == 'ALL') & (rep.rule == 'FAD')]
     assert set(zip(fad.hits, fad.sample_interval)) == {(3.0, 5.0)}
-    assert json.loads((out / 'run_info.json').read_text())['pose_gate']['max_yaw'] == 1.0
+    info = json.loads((out / 'run_info.json').read_text())
+    assert info['pose_gate']['max_yaw'] == 1.0 and info['pose_gate_on'] is True
     with pytest.raises(SystemExit, match='own --out_root'):  # a sensitivity run may not overwrite the default
-        RC.main(['--no_pose_gate'])
+        RC.main(['--pose_gate'])
 
 
 def _args(**kw):
@@ -302,9 +319,9 @@ def test_threshold_options_need_emb_root():
 def test_out_root_rules(tmp_path):
     full = RC.ROOT / RC.DEFAULT_OUT
     with pytest.raises(SystemExit, match='own --out_root'):  # explicit, but the default folder
-        RC.main(['--no_pose_gate', '--out_root', str(full)])
+        RC.main(['--pose_gate', '--out_root', str(full)])
     with pytest.raises(SystemExit, match='own --out_root'):  # a different spelling of the same folder
-        RC.main(['--no_pose_gate', '--out_root', str(full / '..' / RC.DEFAULT_OUT.split('/')[-1])])
+        RC.main(['--pose_gate', '--out_root', str(full / '..' / RC.DEFAULT_OUT.split('/')[-1])])
     (tmp_path / 'o').mkdir()
     (tmp_path / 'o' / 'old.csv').write_text('x')
     cfg = tmp_path / 'c.json'
@@ -499,7 +516,7 @@ def test_end_to_end_baseline_reuses_the_manifest(world, tmp_path):
     outA, outB = tmp_path / 'A', tmp_path / 'B'
     emb = _emb_root(world / 'logs', tmp_path / 'emb')
     common = ['--classes', 'X', '--classes_json', str(cfg), '--labels_root', str(world / 'labels'),
-              '--index', str(world / 'index.csv'), '--n_boot', '30', '--dev_session_clusters', '--no_pose_gate',
+              '--index', str(world / 'index.csv'), '--n_boot', '30', '--dev_session_clusters',
               '--set', 'primary']
     RC.main([*common, '--logs', str(world / 'logs'), '--out_root', str(outA)])
     ri = json.loads((outA / 'run_info.json').read_text())
@@ -519,11 +536,17 @@ def test_end_to_end_baseline_reuses_the_manifest(world, tmp_path):
     assert set(info['guard_tags_are_ancestors']) == set(RC.GUARD_TAGS)
     assert (outB / 'floor_table.csv').exists() and info['paired_embedder_comparison'] is True
     m = pd.read_csv(outB / 'stats_embedders/metrics.csv')  # A and the rotated embedder side by side
-    assert {'B4n3_A', 'B2_A', 'B4n3_emb', 'B2_emb'} <= set(m.rule)
+    assert {'B4n3vn_A', 'B2_A', 'B4n3vn_emb', 'B2_emb'} <= set(m.rule)  # the primary rule on both embedders
+    assert set(rb[rb.camera == 'ALL'].preset) >= {'conf_b4_n3_vn', 'paper_b2'}  # baselines run primary rule and B2
+    assert set(rb[rb.preset == 'conf_b4_n3_vn'].vote_norm) == {'candidate'}
     d = pd.read_csv(outB / 'stats_embedders/diffs.csv')
     assert len(d) and set(d.columns) >= {'metric'}
     runinfo = json.loads((outA / 'run_info.json').read_text())
-    assert info['pose_gate'] == {'max_yaw': 1.0, 'marker': 'from the reference run'}
+    assert info['pose_gate'] == {'max_yaw': 1.0, 'marker': 'from the reference run'} and info['pose_gate_on'] is True
+    with pytest.raises(SystemExit, match='does not apply to a baseline'):  # the gate setting is the reference run's
+        RC.main([*common, '--logs', str(world / 'logs'), '--out_root', str(tmp_path / 'G'), '--emb_root', str(emb),
+                 '--ref_root', str(outA), '--tau', '0.62', '--delta', '0.2', '--rho', '0.8', '--tau_b0', '0.74',
+                 '--pose_gate'])
     assert 'files_changed_since_protocol_tag' in info
     assert info['thresholds_source'] == 'command line' and info['ref_commit'] == runinfo['commit']
     assert set(runinfo['labels_sha1']) == {'X'}
@@ -664,12 +687,12 @@ def test_write_locks_option_and_missing_session_logs(tmp_path):
 
 
 def test_known_embedder_thresholds_must_match_the_recorded_ones():
-    q = dict(emb_root='/x/QCFace_ir100', tau=0.80, delta=0.38, rho=0.6, tau_b0=0.90)
+    q = dict(emb_root='/x/QCFace_ir100', tau=0.76, delta=0.38, rho=0.8, tau_b0=0.90)
     a = _args(**q)
-    assert RC.baseline_thresholds(a)['tau'] == 0.8
+    assert RC.baseline_thresholds(a)['tau'] == 0.76
     assert a.thr_source.startswith('command line, equal to') and 'baseline_thresholds.md' in a.thr_source
     with pytest.raises(SystemExit, match='differ from the recorded'):
-        RC.baseline_thresholds(_args(**{**q, 'tau': 0.81}))
+        RC.baseline_thresholds(_args(**{**q, 'tau': 0.77}))
     with pytest.raises(SystemExit, match='differ from the recorded'):
         RC.baseline_thresholds(_args(**{**q, 'emb_root': '/x/E_adaface_ir101_webface12m'}))  # Q's values for E
     assert RC.reference_thresholds('E')[RC.THRESHOLD_FILE]['tau_b0'] == 0.82
@@ -731,3 +754,65 @@ def test_files_changed_since_the_protocol_tag(tmp_path):
     g('add', 'new.py')
     g('commit', '-qm', 'later')
     assert RC.changed_since('confirmatory-protocol-v1', root=repo) == ['README', 'new.py']
+
+
+def _rows(rule, vote_norm, conf, **extra):
+    """Session-level replay rows (one per session) of one variant: conf = {session: [confirmed ids]}."""
+    return [dict(session=s, camera='ALL', level='session', gallery='full', rule=rule, vote_norm=vote_norm,
+                 negative=False, confirmed_ids=';'.join(ids), ttc_by_id=';'.join(f'{i}@1.0' for i in ids), **extra)
+            for s, ids in conf.items()]
+
+
+def test_primary_rule_and_plain_vote_are_not_mixed_in_stats():
+    """B4 n_min 3 with the normalised vote (primary) and with the plain vote have the same rule, n_min and
+    thresholds and differ only in vote_norm: every selection, the audit and the reference must keep them apart."""
+    rep = pd.DataFrame(_rows('B4', 'candidate', {'X|t1': ['X01', 'X02']}, n_min=3.0)
+                       + _rows('B4', 'k', {'X|t1': ['X01']}, n_min=3.0)
+                       + _rows('B4', 'k', {'X|t1': ['X03']}, n_min=1.0))
+    specs = dict(x.split(':', 1) for x in RC.rule_specs())
+    pick = lambda name: ST.select_rows(rep, ST.parse_spec(f'{name}:{specs[name]}')[1])  # noqa: E731
+    assert list(pick('B4n3vn').confirmed_ids) == ['X01;X02']  # primary: candidate rows only
+    assert list(pick('B4n3').confirmed_ids) == ['X01']  # plain vote: k rows only, n_min 1 not mixed in
+    assert list(pick('B4').confirmed_ids) == ['X03']
+    aud = ST.read_audit(pd.DataFrame([dict(session='X|t1', identity='X02', rule='B4', n_min=3.0, vote_norm='candidate')]))
+    assert ST.audit_bad(aud, 'B4n3vn', pick('B4n3vn').iloc[0]) == {'X02'}
+    assert ST.audit_bad(aud, 'B4n3', pick('B4n3').iloc[0]) == set()  # the audit of one vote never hits the other
+    truth = pd.DataFrame([dict(session='X|t1', identity=i, present=1) for i in ('X01', 'X02', 'X03')])
+    res = ST.analyze(rep, truth, [(n, ST.parse_spec(f'{n}:{specs[n]}')[1]) for n in ('B4n3vn', 'B4n3')],
+                     n_boot=20, seed=0, cluster_by='identity')
+    m = res['metrics'].set_index(['rule', 'metric']).estimate
+    assert m['B4n3vn', 'recall_roster'] == pytest.approx(2 / 3) and m['B4n3', 'recall_roster'] == pytest.approx(1 / 3)
+    assert list(res['diffs'].reference.unique()) == ['B4n3vn']  # the primary rule is the first rule
+
+
+def test_pose_gate_is_off_by_default():
+    assert RC.Runner(RC.argparse.Namespace(out_root='/tmp/x', logs='l', emb_root=None)).gate is False
+    assert RC.Runner(RC.argparse.Namespace(out_root='/tmp/x', logs='l', emb_root=None, pose_gate=True)).gate is True
+    ap_help = subprocess.run([sys.executable, str(ROOT / 'scripts/run_confirmatory.py'), '--help'], capture_output=True,
+                             text=True).stdout
+    assert '--pose_gate' in ap_help and '--no_pose_gate' not in ap_help
+
+
+def test_low_vector_table():
+    vectors = pd.DataFrame([dict(**{'class': c}, identity=i, vectors=n) for c, i, n in
+                            [('X', 'X01', 10), ('X', 'X02', 30), ('X', 'X03', 5), ('Y', 'Y01', 100), ('Y', 'Y02', 25)]])
+    truth = pd.DataFrame([dict(session=s, identity=i, present=p) for s, i, p in
+                          [('X|t1', 'X01', 1), ('X|t1', 'X02', 1), ('X|t1', 'X03', 0),
+                           ('X|t2', 'X01', 0), ('X|t2', 'X02', 1), ('X|t2', 'X03', 1),
+                           ('Y|t1', 'Y01', 1), ('Y|t1', 'Y02', 1)]])
+    conf = {'X|t1': ['X01', 'X02', 'X03'], 'X|t2': ['X02'], 'Y|t1': ['Y01', 'Y02']}
+    rep = pd.DataFrame(_rows('B4', 'candidate', conf, n_min=3.0) + _rows('B2', 'k', conf))
+    audit = pd.DataFrame([dict(session='X|t1', identity='X01', rule='B2', vote_norm='k')])  # wrong for B2 only
+    t = RC.low_vector_table(rep, truth, audit, vectors, ['X', 'Y']).set_index(['rule', 'class'])
+    x = t.loc['B4n3vn', 'X']  # low in X: X01 (10) and X03 (5); present pairs X01@t1 and X03@t2
+    assert (x.n_enrolled, x.n_low, x.present_pairs, x.correct_id, x.missed, x.wrong_identity, x.false_attendance) == \
+        (3, 2, 2, 1, 1, 0, 1)
+    assert x.p2 == 1 and x.recall_id == 0.5 and x.vote_norm == 'candidate' and t.loc['B2', 'X'].vote_norm == 'k'
+    b2 = t.loc['B2', 'X']  # the audit marks X01@t1 as caused by someone else, for B2 only
+    assert (b2.correct_id, b2.wrong_identity, b2.missed, b2.false_attendance, b2.p2) == (0, 1, 1, 1, 2)
+    y = t.loc['B4n3vn', 'Y']  # no student below 25 (Y02 has exactly 25): a zero row is kept
+    assert (y.n_low, y.present_pairs, y.correct_id, y.missed, y.false_attendance) == (0, 0, 0, 0, 0)
+    assert np.isnan(y.recall_id)
+    pooled = t.loc['B4n3vn', 'ALL']
+    assert (pooled.n_enrolled, pooled.n_low, pooled.present_pairs, pooled.correct_id) == (5, 2, 2, 1)
+    assert len(t) == 6  # 2 rules x (X, Y, ALL)

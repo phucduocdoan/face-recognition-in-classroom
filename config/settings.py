@@ -14,10 +14,10 @@ PRESETS: Dict[str, dict] = {
     "paper_b2": dict(rule="B2", tau=0.62, delta=0.20, rho=0.8, top_k=200),
     "paper_b3": dict(rule="B3", tau=0.62, delta=0.20, rho=0.8, top_k=200, d_min=1.0),
     "paper_b4": dict(rule="B4", tau=0.62, delta=0.20, rho=0.8, top_k=200, n_min=1, min_gap=0.0),
-    # Provisional primary rule of the confirmatory protocol (docs/confirmatory_protocol.md section 10,
-    # pending user approval): the B2 decision, confirmed by 3 accepted faces (no minimum gap).
+    # Secondary rule of the confirmatory protocol (docs/confirmatory_protocol.md section 10): the B2 decision with
+    # the plain vote, confirmed by 3 accepted faces (no minimum gap). The primary rule is conf_b4_n3_vn.
     "conf_b4_n3": dict(rule="B4", tau=0.62, delta=0.20, rho=0.8, top_k=200, n_min=3, min_gap=0.0),
-    # Pre-declared SECONDARY of the confirmatory protocol (section 10): the same rules with the vote
+    # conf_b4_n3_vn is the PRIMARY rule of the confirmatory protocol (section 10), conf_b2_vn a secondary: the vote
     # normalised by the candidate's gallery size, count / min(K, vectors of the candidate), so that a
     # student with fewer than rho * K vectors can still be confirmed. Never mixed with the rules above
     # (vote_norm is a column of every replay, audit and statistics table).

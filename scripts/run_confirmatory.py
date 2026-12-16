@@ -1,16 +1,20 @@
 """Confirmatory test end to end (docs/confirmatory_protocol.md sections 9, 10, 11, 13, 14, 17).
 
-Per class: gallery (scripts/build_track_gallery.py --landmarks, scripts/clean_gallery.py with the frozen
-defaults and the pose gate of scripts/face_pose.py GATE_MAIN, build_track_gallery --from_manifest), inputs
-(scripts/make_confirmatory_inputs.py), replay of the primary preset conf_b4_n3 (B4, n_min 3, gap 0) and of
-the secondary ones: paper_b0..paper_b4 and the FAD rule (tau 0.62; sample_interval 5 and 0; hits 3 and 2;
-with and without --fad_prototypes), and the leave-camera-out replays (one gallery per seen camera,
-conf_b4_n3 and paper_b2). Then the tables: pooled, per class x session, seen/unseen camera,
-leave-camera-out, all through analysis.stats, plus analysis.probes (section 12.2).
---set primary runs only the headline rules (conf_b4_n3, paper_b2, FAD hits 3 / 5 s, no prototypes).
-The gallery is gated by default (landmarks from the source video frames, so the videos named in
-index.csv must be present); --no_pose_gate (sensitivity, own --out_root) leaves the gate out;
---landmarks_root reuses the landmark tables of an earlier run (baselines: same faces, same gate).
+Per class: gallery (scripts/build_track_gallery.py, scripts/clean_gallery.py with the frozen defaults,
+build_track_gallery --from_manifest), inputs (scripts/make_confirmatory_inputs.py), replay of the primary
+preset conf_b4_n3_vn (B4, n_min 3, gap 0, vote normalised by the candidate's gallery size) and of the
+secondary ones: paper_b0..paper_b4 (paper_b2 is the paper rule, reported next to the primary rule), the
+plain-vote B4 n_min 3 (conf_b4_n3), conf_b2_vn and the FAD rule (tau 0.62; sample_interval 5 and 0; hits 3
+and 2; with and without --fad_prototypes), and the leave-camera-out replays (one gallery per seen camera,
+conf_b4_n3_vn and paper_b2). Then the tables: pooled, per class x session, seen/unseen camera,
+leave-camera-out, all through analysis.stats, plus analysis.probes (section 12.2) and low_vector_table.csv
+(students with fewer than 25 gallery vectors, section 12.4).
+--set primary runs only the headline rules (conf_b4_n3_vn, paper_b2, FAD hits 3 / 5 s, no prototypes) and
+the two secondary vote variants.
+The gallery has NO pose gate by default (user decision 2026-12-16), so no video is read. --pose_gate
+(sensitivity run, own --out_root) adds the gate: landmarks from the source video frames, so the videos named
+in index.csv must be present. --landmarks_root reuses the landmark tables of an earlier run (with --pose_gate)
+or, for baselines, the kept-face manifests of the embedder A run (same faces, same gate setting).
 Only calls the commands of the protocol; every command is printed. CPU only (CUDA_VISIBLE_DEVICES= ).
 
   python scripts/run_confirmatory.py [--classes X Y Z] [--out_root downloads/confirmatory]
@@ -18,8 +22,8 @@ Only calls the commands of the protocol; every command is printed. CPU only (CUD
 Baseline embedders (--emb_root): refused unless the thresholds are explicit and the output is separate.
 Give --tau --delta --rho --tau_b0 [--top_k 200] or a file with lines "tau: 0.31" (also delta, rho, tau_b0,
 top_k; default docs/baseline_thresholds.md if it exists), and an --out_root other than the default. Then only
-B4 n_min 3, B2, B0 and FAD run: B2, B4 n_min 3 and FAD use the B2 point (FAD with tau = --tau), B0 its own
-tau_b0; the embedder A thresholds are never used.
+the primary rule (B4 n_min 3 with the normalised vote), B2 (plain vote), B0 and FAD run: all but B0 use the B2
+point of that embedder (FAD with tau = --tau), B0 its own tau_b0; the embedder A thresholds are never used.
 
 Outputs in --out_root: <class>/..., replay_all.csv (columns class, gallery, preset, fad_prototypes, level),
 truth_all.csv, accepted_all.csv, cameras_all.csv, summary_all.csv (T1), replay_lco.csv, truth_lco.csv,
@@ -64,7 +68,7 @@ LOCK_FILE = 'docs/confirmatory_locks.sha1'
 BASELINES_LOCK_FILE = 'docs/confirmatory_locks_baselines.sha1'  # embedder files, may be written after the first run
 REAL_LOGS = ROOT / 'downloads' / 'logs'
 LOCK_SUFFIXES = ('.csv', '.npy', '.json')
-CALIB_DIR = 'downloads/results/baseline_calib'
+CALIB_DIR = 'downloads/results/baseline_calib_ungated'
 KNOWN_EMBEDDERS = (('QCFace', 'Q'), ('E_', 'E'), ('D_', 'D'))  # folder name prefix -> letter
 PROTECTED_SESSIONS = {s for c in ('X', 'Y', 'Z') for s in CLASSES.get(c, [])}  # real X/Y/Z logs: guarded
 
@@ -183,29 +187,32 @@ def stats_has_cluster_by():
     return '--cluster_by' in out
 
 
-PRIMARY = 'conf_b4_n3'  # the primary rule of the protocol (section 10): B4 with n_min 3, gap 0
-RULES = [('B4n3', 'rule=B4,n_min=3'), ('B2', 'rule=B2'), ('B0', 'rule=B0'), ('B1', 'rule=B1'),
-         ('B3', 'rule=B3'), ('B4', 'rule=B4,n_min=1'),
-         ('B4n3vn', 'rule=B4,n_min=3,vote_norm=candidate'), ('B2vn', 'rule=B2,vote_norm=candidate')]
-HEADLINE = ('B4n3', 'B2')  # next to FAD hits 3 / interval 5 s these are the rules of --set primary
-# Pre-declared SECONDARY (protocol section 10): the same two rules with the vote count / min(K, vectors of the
-# candidate). Own presets and own rows (vote_norm = candidate); never the reference and never mixed with B4n3 / B2.
-VOTE_NORM_RULES = ('B4n3vn', 'B2vn')
-VOTE_NORM_PRESETS = (('b4n3vn', 'conf_b4_n3_vn'), ('b2vn', 'conf_b2_vn'))
+PRIMARY = 'conf_b4_n3_vn'  # the primary rule (protocol section 10): B4, n_min 3, gap 0, vote / min(K, candidate vectors)
+# Every spec names its vote_norm: B4n3vn and B2vn are "candidate", all others "k" (analysis.stats reads a spec
+# without vote_norm as "k"), so B4n3vn (primary) and B4n3 (plain vote) never select each other's rows.
+RULES = [('B4n3vn', 'rule=B4,n_min=3,vote_norm=candidate'), ('B2', 'rule=B2'), ('B0', 'rule=B0'),
+         ('B1', 'rule=B1'), ('B3', 'rule=B3'), ('B4', 'rule=B4,n_min=1'),
+         ('B4n3', 'rule=B4,n_min=3,vote_norm=k'), ('B2vn', 'rule=B2,vote_norm=candidate')]
+HEADLINE = ('B4n3vn', 'B2')  # next to FAD hits 3 / interval 5 s these are the rules of --set primary
+# SECONDARY (protocol section 10), after everything else: the plain-vote B4 n_min 3 and B2 with the normalised
+# vote. Own presets and own rows; never the reference and never mixed with the primary rule or B2.
+SECONDARY_RULES = ('B4n3', 'B2vn')
+SECONDARY_PRESETS = (('b4n3', 'conf_b4_n3'), ('b2vn', 'conf_b2_vn'))
+LOW_VECTORS = 25  # protocol section 12.4: students with fewer gallery vectors get their own descriptive row
 
 
 def rule_specs(baseline=False, which='all'):
-    """The --rule arguments of analysis.stats; the first (B4n3, the primary rule) is the reference of the
-    paired differences. baseline: only the rules a baseline embedder runs (B4n3, B2, B0, FAD).
-    which = 'primary': only the headline rules B4n3, B2 and FAD hits 3 / 5 s (no prototypes)."""
-    names = HEADLINE if which == 'primary' else ('B4n3', 'B2', 'B0') if baseline else \
-        [n for n, _ in RULES if n not in VOTE_NORM_RULES]
+    """The --rule arguments of analysis.stats; the first (B4n3vn, the primary rule) is the reference of the
+    paired differences. baseline: only the rules a baseline embedder runs (B4n3vn, B2, B0, FAD).
+    which = 'primary': only the headline rules B4n3vn, B2 and FAD hits 3 / 5 s (no prototypes)."""
+    names = HEADLINE if which == 'primary' else ('B4n3vn', 'B2', 'B0') if baseline else \
+        [n for n, _ in RULES if n not in SECONDARY_RULES]
     specs = [f'{n}:{dict(RULES)[n]},gallery=full' for n in names]
     for h, s, p in (FAD_GRID if which != 'primary' else [(3, 5, 0)]):
         name = f"FAD{'p' if p else ''}_h{h}_s{s}"
         specs.append(f'{name}:rule=FAD,hits={h},sample_interval={s},fad_prototypes={p},gallery=full')
     if not baseline:  # the secondary variant, after everything else (the first rule stays the reference)
-        specs += [f'{n}:{dict(RULES)[n]},gallery=full' for n in VOTE_NORM_RULES]
+        specs += [f'{n}:{dict(RULES)[n]},gallery=full' for n in SECONDARY_RULES]
     return specs
 
 
@@ -223,6 +230,42 @@ def restrict_replay(df, roster):
         meds.append(float(pd.Series(times).median()) if times else float('nan'))
     df['confirmed_ids'], df['ttc_by_id'], df['confirmed'], df['ttc_median'] = ids, ttcs, ns, meds
     return df
+
+
+def low_vector_table(replay, truth, audit, vectors, classes, limit=LOW_VECTORS):
+    """Students with fewer than `limit` vectors in the gallery used (protocol section 12.4), per class and
+    pooled (class ALL), for the primary rule and B2 (full gallery, session level). Same definitions as the
+    primary endpoints (analysis.stats.rule_tables); nobody is dropped from the primary tables. One row per
+    class and rule, zero rows kept. Columns: n_enrolled, n_low (students below the limit), present_pairs
+    (student x session pairs of these students that are present), correct_id (present, confirmed, not the
+    audit's wrong identity), missed (present, not confirmed), wrong_identity (present, confirmed by someone
+    else's tracks), false_attendance (confirmed but not present, identity in the group), p2 (false_attendance +
+    wrong_identity: the P2 count of the protocol restricted to the group), recall_id.
+    vectors: DataFrame class, identity, vectors. audit may be None (then no confirmation is wrong)."""
+    from analysis import stats as ST
+    present, absent, _ = ST.read_truth(truth)
+    aud = ST.read_audit(audit)
+    rep = replay[replay.level == 'session']
+    low = {(c, str(i)) for c, i, n in zip(vectors['class'], vectors.identity, vectors.vectors) if n < limit}
+    rows = []
+    for name in HEADLINE:
+        _, spec = ST.parse_spec(f'{name}:{dict(RULES)[name]},gallery=full')
+        _, ev = ST.rule_tables(ST.select_rows(rep, spec), name, present, absent, {}, aud)
+        ev['class'] = ev.session.str.split('|').str[0]
+        ev['low'] = [(c, str(i)) in low for c, i in zip(ev['class'], ev.identity)]
+        for cls in [*classes, 'ALL']:
+            sub = ev[ev.low & ((ev['class'] == cls) | (cls == 'ALL'))]
+            v = vectors if cls == 'ALL' else vectors[vectors['class'] == cls]
+            p = sub[sub.present]
+            correct = int(p.correct.sum())
+            rows.append(dict(**{'class': cls}, rule=name, vote_norm=spec.get('vote_norm', 'k'),
+                             limit=limit, n_enrolled=len(v), n_low=int((v.vectors < limit).sum()),
+                             present_pairs=len(p), correct_id=correct, missed=int((~p.confirmed).sum()),
+                             wrong_identity=int((p.confirmed & ~p.correct).sum()),
+                             false_attendance=int((sub.confirmed & ~sub.present).sum()),
+                             p2=int((sub.confirmed & ~sub.present).sum() + (p.confirmed & ~p.correct).sum()),
+                             recall_id=correct / len(p) if len(p) else float('nan')))
+    return pd.DataFrame(rows)
 
 
 def tag(df, **cols):
@@ -243,7 +286,7 @@ class Runner:
         self.override_b0 = (['--tau', f"{self.thr['tau_b0']:g}", '--top_k', f"{self.thr['top_k']:g}"]
                             if self.thr else [])
         self.which = getattr(a, 'which', 'all')
-        self.gate = getattr(a, 'pose_gate', False)
+        self.gate = bool(getattr(a, 'pose_gate', False))  # off unless --pose_gate (sensitivity run)
         self.floor = []  # enrolled students below rho * K gallery vectors (protocol section 9)
         p = PRESETS['paper_b2']
         self.floor_rho = float((self.thr or {}).get('rho', p['rho']))
@@ -319,7 +362,7 @@ class Runner:
         self.inputs(cls, enroll, tests, gal, d)
         parts, acc = [], []
         fad_tau = f"{self.thr['tau']:g}" if self.thr else '0.62'
-        runs = [('b4n3', PRIMARY, ['--preset', PRIMARY, *self.override], 0)]
+        runs = [('b4n3vn', PRIMARY, ['--preset', PRIMARY, *self.override], 0)]
         presets = (2,) if self.which == 'primary' else (0, 2) if self.thr else range(5)
         runs += [(f'b{i}', f'paper_b{i}', ['--preset', f'paper_b{i}', *(self.override_b0 if i == 0 else self.override)], 0)
                  for i in presets]
@@ -328,8 +371,8 @@ class Runner:
                                                          fad_grid[0], '--hits', fad_grid[1]]
                   + (['--fad_prototypes'] if p else []), p)
                  for p in ((0,) if self.which == 'primary' else (0, 1))]
-        if not self.thr:  # SECONDARY vote_norm = candidate (a baseline embedder runs only B4n3, B2, B0, FAD)
-            runs += [(short, preset, ['--preset', preset], 0) for short, preset in VOTE_NORM_PRESETS]
+        if not self.thr:  # SECONDARY (a baseline embedder runs only B4n3vn, B2, B0, FAD)
+            runs += [(short, preset, ['--preset', preset], 0) for short, preset in SECONDARY_PRESETS]
         for short, preset, extra, proto in runs:
             out_csv, dump = d / f'replay_{short}_full.csv', d / f'accepted_{short}_full.csv'
             self.replay(d / 'mapping.csv', gal, out_csv, dump, extra)
@@ -354,7 +397,7 @@ class Runner:
             truth = pd.read_csv(d / f'lco_{k}' / 'truth.csv')
             roster, sess = set(truth.identity), set(truth.session)
             fulls, lcos, accs = [], [], []
-            for preset, short in ((PRIMARY, 'b4n3'), ('paper_b2', 'b2')):  # primary rule and the paper rule
+            for preset, short in ((PRIMARY, 'b4n3vn'), ('paper_b2', 'b2')):  # primary rule and the paper rule
                 out_csv, dump = d / f'lco_{k}' / f'replay_{short}.csv', d / f'lco_{k}' / f'accepted_{short}.csv'
                 self.replay(d / f'lco_{k}' / 'mapping.csv', g, out_csv, dump, ['--preset', preset, *self.override])
                 full = replay[(replay.preset == preset) & replay.session.isin(sess) & (replay.camera == 'ALL')]
@@ -656,8 +699,9 @@ def main(argv=None):
     ap.add_argument('--set', dest='which', choices=['all', 'primary'], default='all',
                     help='primary: only the rules of the headline (B4 n_min 3, B2, FAD hits 3 / 5 s); '
                          'all: also B0, B1, B3, B4 n_min 1 and the FAD grid (secondary)')
-    ap.add_argument('--no_pose_gate', dest='pose_gate', action='store_false',
-                    help='gallery without the pose gate (sensitivity run; needs its own --out_root)')
+    ap.add_argument('--pose_gate', action='store_true',
+                    help='gallery WITH the pose gate (sensitivity run, needs its own --out_root and the source '
+                    'videos; default: no gate, no video is read). Baselines take the gate setting of --ref_root')
     ap.add_argument('--ref_root', '--landmarks_root', dest='landmarks_root',
                     help='output root of an embedder A run. With --emb_root (required): its '
                     '<class>/gallery_*/manifest_v1.csv define the baseline galleries (same faces and gate, other '
@@ -677,9 +721,12 @@ def main(argv=None):
         raise SystemExit('--emb_root needs --ref_root (the output root of the embedder A run): its kept-face '
                          'manifests define the baseline galleries')
     default_out = (ROOT / DEFAULT_OUT).resolve()
-    if not a.pose_gate and Path(a.out_root).resolve() == default_out:
-        raise SystemExit('--no_pose_gate needs its own --out_root (not the default): the gated results of '
-                         'the protocol must not be overwritten or mixed')
+    if a.pose_gate and Path(a.out_root).resolve() == default_out:
+        raise SystemExit('--pose_gate needs its own --out_root (not the default): the primary results of '
+                         'the protocol (no gate) must not be overwritten or mixed')
+    if a.pose_gate and a.emb_root:
+        raise SystemExit('--pose_gate does not apply to a baseline embedder (--emb_root): its galleries are the '
+                         'kept-face manifests of the --ref_root run and so have that run\'s gate setting')
     for k in ('labels_root', 'logs', 'index', 'emb_root', 'out_root', 'classes_json', 'landmarks_root',
               'camera_overrides'):
         if getattr(a, k):
@@ -731,6 +778,8 @@ def main(argv=None):
     pd.DataFrame(r.floor, columns=['class', 'gallery', 'identity', 'vectors', 'floor', 'rho', 'top_k']) \
         .to_csv(out / 'floor_table.csv', index=False)  # enrolled students with < rho * K vectors, per gallery
     pd.concat(summ, ignore_index=True).to_csv(out / 'summary_all.csv', index=False)
+    vec = pd.concat([pd.read_csv(out / c / 'gallery_full' / 'gallery_vectors.csv').assign(**{'class': c})
+                     for c in a.classes], ignore_index=True)
     lco = ()
     if lco_r:
         lco = (pd.concat(lco_r, ignore_index=True), pd.concat(lco_t, ignore_index=True))
@@ -756,15 +805,16 @@ def main(argv=None):
         run([PY, '-m', 'analysis.probes', '--accepted', out / 'accepted_all.csv', '--replay', out / 'replay_all.csv',
              '--labels', *[Path(a.labels_root) / c / 'labels.csv' for c in a.classes], '--truth', out / 'truth_all.csv',
              '--mapping', *[out / c / 'mapping.csv' for c in a.classes], '--n_boot', a.n_boot, '--out', out / 'probes'])
+    low_vector_table(replay, truth, audit, vec, a.classes).to_csv(out / 'low_vector_table.csv', index=False)
     done = r.all_stats(replay, truth, audit, lco, cams)
     paired = r.compare_embedders(replay, truth, audit) if done and a.emb_root else False
     guard_tags, anc_tags = tag_ancestry()
-    pose = (ref_info or {}).get('pose_gate') if a.emb_root else (GATE_MAIN if a.pose_gate else None)
+    pose = (ref_info or {}).get('pose_gate') if a.emb_root else (GATE_MAIN if a.pose_gate else None)  # the gate used
     (out / 'run_info.json').write_text(json.dumps(dict(
         commit=git('rev-parse', 'HEAD'), tags_ancestors_of_head=anc_tags, guard_tags_are_ancestors=guard_tags,
         guarded_classes=guarded, lock_file_sha1=lock_sha1, emb_root=a.emb_root, ref_root=a.landmarks_root,
         dirty=bool(git('status', '--porcelain', '--untracked-files=no')), time=time.strftime('%Y-%m-%d %H:%M:%S'),
-        argv=sys.argv, python=PY, presets={k: PRESETS[k] for k in PRESETS}, statistics_run=done, paired_embedder_comparison=paired, pose_gate=pose, rule_set=a.which,
+        argv=sys.argv, python=PY, presets={k: PRESETS[k] for k in PRESETS}, statistics_run=done, paired_embedder_comparison=paired, pose_gate=pose, pose_gate_on=bool(pose), rule_set=a.which,
         labels_sha1=labels_sha1(a.labels_root, a.classes), thresholds=a.thr,
         thresholds_source=getattr(a, 'thr_source', None), ref_commit=(ref_info or {}).get('commit'),
         files_changed_since_protocol_tag=changed_since(GUARD_TAGS[0]),

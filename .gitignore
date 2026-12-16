@@ -84,3 +84,4 @@ models/embedders/**/*.ckpt
 *.docx
 notes/paper_notes.md
 notes/response_letter_draft.md
+.pytest_tmp/
