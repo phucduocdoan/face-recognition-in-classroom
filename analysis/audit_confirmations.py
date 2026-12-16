@@ -19,8 +19,9 @@ labels are not faces and are not traced); for FAD only the `hits` accepted faces
 (camera, track_id) whose count reached `hits` at the confirmation time. An identity with accepted
 faces but no confirmation under B3/B4/FAD is not a confirmation and is skipped.
 Variants are kept apart: rows are grouped by session and every parameter column present (rule, tau,
-delta, rho, top_k, n_min, min_gap, d_min, hits, sample_interval, fad_prototypes, preset, class,
-gallery); parameters a rule does not use are blanked as in the replay CSV.
+delta, rho, top_k, n_min, min_gap, d_min, hits, sample_interval, fad_prototypes, vote_norm, preset,
+class, gallery); the vote normalisation (k = count / K, candidate = count / min(K, vectors of the
+candidate)) is a variant column, so the two are never merged; parameters a rule does not use are blanked as in the replay CSV.
 Each face takes the class of its track: correct (track labelled i, status empty), wrong (track
 labelled another identity, or status not_student), unresolved (status unsure, no identity, or not in
 labels.csv). The confirmation is the class with the most faces; ties go to the worse class (order
@@ -50,7 +51,7 @@ import pandas as pd
 VERDICTS = ('wrong', 'unresolved', 'correct')  # tie order: worse first
 SIMPLE_RULES = ('B0', 'B1', 'B2')
 GROUP_PARAMS = ('rule', 'tau', 'delta', 'rho', 'top_k', 'n_min', 'min_gap', 'd_min', 'hits',
-                'sample_interval', 'fad_prototypes', 'preset')
+                'sample_interval', 'fad_prototypes', 'vote_norm', 'preset')  # vote_norm: k | candidate
 TAGS = ('class', 'gallery')
 # parameters each rule uses (mirror of analysis.replay.RULE_PARAMS; tests/test_audit_confirmations.py
 # checks they agree); the others are blanked so audit rows and replay rows carry the same variant key

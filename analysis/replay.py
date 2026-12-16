@@ -32,7 +32,7 @@ import pandas as pd
 from analysis.logio import list_logs, load_log
 from config.settings import PRESETS
 from core.confirmation import Observation, confirm_by_recognitions, confirm_by_track_time
-from core.decision import UNKNOWN, decide
+from core.decision import UNKNOWN, VOTE_NORMS, decide
 
 RULES = ("B0", "B1", "B2", "B3", "B4", "FAD")
 # Parameters that matter for each rule; the others are blanked so grids do not repeat points.
@@ -44,6 +44,9 @@ RULE_PARAMS = {
     "B4": ("top_k", "tau", "delta", "rho", "n_min", "min_gap"),
     "FAD": ("top_k", "tau", "hits", "sample_interval"),
 }
+# Rules whose decision uses the vote ratio; only for these the vote_norm column can be "candidate"
+# (it is "k" for B0, B1 and FAD, which ignore the vote).
+VOTE_RULES = ("B2", "B3", "B4")
 PARAM_NAMES = ("top_k", "tau", "delta", "rho", "d_min", "n_min", "min_gap", "hits", "sample_interval")
 
 
@@ -55,6 +58,15 @@ class Gallery:
             raise ValueError(f"{index.ntotal} vectors but {len(labels)} labels")
         self.index, self.labels = index, np.asarray([str(x) for x in labels], dtype=object)
         self.prototypes = False  # True for prototype_gallery (FAD variant)
+        self._label_counts = None
+
+    @property
+    def label_counts(self):
+        """{label: number of gallery vectors}, for the vote normalised by the candidate's size."""
+        if self._label_counts is None:
+            labels, counts = np.unique(self.labels.astype(str), return_counts=True)
+            self._label_counts = dict(zip(labels.tolist(), counts.tolist()))
+        return self._label_counts
 
     @classmethod
     def from_files(cls, index_path, labels_path):
@@ -93,16 +105,18 @@ def prototype_gallery(gallery):
     return g
 
 
-def face_stats(gallery, embeddings, k):
+def face_stats(gallery, embeddings, k, vote_norm="k"):
     """decide() fields for every face, independent of tau, delta, rho.
 
     Calling decide with thresholds that always pass keeps candidate, score, second_score and
     vote_ratio, so acceptance later is score >= tau and score - second >= delta and vote >= rho.
+    vote_norm "candidate": the vote is count / min(K, vectors of the candidate in the gallery).
     """
+    counts = gallery.label_counts if vote_norm == "candidate" else None
     scores, labels = gallery.search(embeddings, k)
     cand, top, second, vote = [], [], [], []
     for s_row, l_row in zip(scores, labels):
-        d = decide(list(zip(l_row, s_row)), -np.inf, -np.inf, 0.0)
+        d = decide(list(zip(l_row, s_row)), -np.inf, -np.inf, 0.0, vote_norm, counts)
         cand.append(d.candidate)
         top.append(d.score)
         second.append(d.second_score)
@@ -135,6 +149,22 @@ def norm_params(rule, p):
     return tau, delta, rho
 
 
+def vote_norm_of(rule, p):
+    """Vote normalisation of a rule's point: p["vote_norm"] (default "k") for the rules that use the
+    vote, "k" for the others (their column must not claim a variant that changes nothing)."""
+    v = p.get("vote_norm") or "k"
+    if v not in VOTE_NORMS:
+        raise ValueError(f"vote_norm must be one of {VOTE_NORMS}, not {v!r}")
+    return v if rule in VOTE_RULES else "k"
+
+
+def point_stats(lg, rule, p):
+    """Neighbor stats of a log for one point. A LogData whose stats() takes only K (subclasses of the
+    exploratory lanes) is called the old way for the default vote_norm."""
+    v = vote_norm_of(rule, p)
+    return lg.stats(int(p["top_k"])) if v == "k" else lg.stats(int(p["top_k"]), v)
+
+
 class LogData:
     """One camera log with its faces filtered and a lazy per-K cache of neighbor stats."""
 
@@ -156,10 +186,11 @@ class LogData:
         self.interval = float(meta.get("frame_skip_recognition", 5)) / fps
         self.gallery, self._stats = gallery, {}
 
-    def stats(self, k):
-        if k not in self._stats:
-            self._stats[k] = face_stats(self.gallery, self.emb, k)
-        return self._stats[k]
+    def stats(self, k, vote_norm="k"):
+        key = k if vote_norm == "k" else (k, vote_norm)  # the key of the default stays k
+        if key not in self._stats:
+            self._stats[key] = face_stats(self.gallery, self.emb, k, vote_norm)
+        return self._stats[key]
 
 
 def sampled_mask(lg, interval):
@@ -187,7 +218,7 @@ def observations(logs, rule, p):
     """Observations of the given logs for one rule; B3 keeps rejected faces (label UNKNOWN)."""
     out, acc_total, labels = [], 0, set()
     for lg in logs:
-        st = lg.stats(int(p["top_k"]))
+        st = point_stats(lg, rule, p)
         tau, delta, rho = norm_params(rule, p)
         mask = accepted_mask(st, tau, delta, rho)
         if rule == "FAD":
@@ -211,11 +242,11 @@ def accepted_faces(lg, session, rule, p):
     """The faces a rule accepts in one log: one row per face with its candidate identity.
 
     Columns: session, camera, row (csv row), frame, track_id, time (log time + offset), label,
-    score, second_score, vote_ratio, rule, top_k, tau, delta, rho, hits, sample_interval,
-    fad_prototypes (the last three only for rule FAD, NaN otherwise, so that FAD variants stay
+    score, second_score, vote_ratio, rule, top_k, tau, delta, rho, vote_norm ("k" or "candidate"),
+    hits, sample_interval, fad_prototypes (the last three only for rule FAD, NaN otherwise, so that FAD variants stay
     apart). Used to trace a confirmation back to the faces (and tracks) that caused it.
     """
-    st = lg.stats(int(p["top_k"]))
+    st = point_stats(lg, rule, p)
     tau, delta, rho = norm_params(rule, p)
     m = accepted_mask(st, tau, delta, rho)
     if rule == "FAD":
@@ -239,6 +270,7 @@ def accepted_faces(lg, session, rule, p):
             tau=tau,
             delta=delta,
             rho=rho,
+            vote_norm=vote_norm_of(rule, p),
             hits=float(p["hits"]) if fad else np.nan,
             sample_interval=float(p["sample_interval"]) if fad else np.nan,
             fad_prototypes=float(bool(getattr(lg.gallery, "prototypes", False))) if fad else np.nan,
@@ -303,6 +335,7 @@ def result_row(session, camera, rule, p, logs, negative, obs_interval):
         rule=rule,
         negative=negative,
         **{k: (p.get(k) if k in RULE_PARAMS[rule] else np.nan) for k in PARAM_NAMES},
+        vote_norm=vote_norm_of(rule, p),
         faces=faces,
         faces_unaligned_dropped=sum(lg.n_total - len(lg.faces) for lg in logs),
         accepted_faces=n_acc,
@@ -323,11 +356,17 @@ def param_points(rules, grid):
     for rule in rules:
         used = RULE_PARAMS[rule]
         axes = [grid[k] if k in used else [None] for k in PARAM_NAMES]
+        # vote_norm axis (only the vote rules have more than "k"); the key is left out of the point when
+        # it is "k", so the points of the default rule are the dicts they always were
+        norms = list(dict.fromkeys(grid.get("vote_norm") or ["k"])) if rule in VOTE_RULES else ["k"]
         for vals in itertools.product(*axes):
-            key = (rule, vals)
-            if key not in seen:
-                seen.add(key)
-                points.append((rule, dict(zip(PARAM_NAMES, vals))))
+            for vn in norms:
+                if vn not in VOTE_NORMS:
+                    raise ValueError(f"vote_norm must be one of {VOTE_NORMS}, not {vn!r}")
+                key = (rule, vals, vn)
+                if key not in seen:
+                    seen.add(key)
+                    points.append((rule, {**dict(zip(PARAM_NAMES, vals)), **({} if vn == "k" else {"vote_norm": vn})}))
     return points
 
 
@@ -430,6 +469,11 @@ def main(argv=None):
     for name in ("tau", "delta", "rho", "top_k", "d_min", "n_min", "min_gap", "hits", "sample_interval"):
         ap.add_argument(f"--{name}", help="value or comma list (grid)")
     ap.add_argument(
+        "--vote_norm",
+        help="k (count / K, default) or candidate (count / min(K, vectors of the candidate)); "
+        "comma list for a grid. Only B2, B3, B4 use the vote. Written to the vote_norm column",
+    )
+    ap.add_argument(
         "--fad_prototypes",
         action="store_true",
         help="FAD only: match against one mean embedding per identity (the paper's prototypes) "
@@ -469,12 +513,18 @@ def main(argv=None):
         "min_gap": [0.0],
         "hits": [3],  # FAD: paper value (confirm hits)
         "sample_interval": [5.0],  # FAD: paper value (seconds; 0 = every logged frame)
+        "vote_norm": ["k"],
     }
     overrides = {}
     for name in PARAM_NAMES:
         v = getattr(a, name)
         if v is not None:
             overrides[name] = _floats(v, int if name in ("top_k", "n_min", "hits") else float)
+    if a.vote_norm:
+        overrides["vote_norm"] = _floats(a.vote_norm, str)
+        bad = [x for x in overrides["vote_norm"] if x not in VOTE_NORMS]
+        if bad:
+            ap.error(f"--vote_norm must be {VOTE_NORMS}, not {bad}")
     # (rules, grid) per group; the points of all groups are concatenated and de-duplicated
     groups = []
     if a.rule and len(presets) == 1:

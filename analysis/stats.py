@@ -26,6 +26,9 @@ Inputs
             replay lacks are not compared. analysis.audit_confirmations writes these columns.
   --rule    "name:key=value,key=value", repeatable; picks one replay row per session (keys are
             replay columns: rule, tau, delta, rho, top_k ...). The first --rule is the reference.
+            vote_norm (k | candidate: the vote is count / K or count / min(K, vectors of the candidate))
+            is a replay column too; a spec that does not name it means vote_norm=k (blank and a missing
+            column also mean k), so the normalised variant is only ever selected by naming it.
 
 Definitions (per rule, counts summed over resampled clusters, i.e. micro-averaged)
   P = present identities, C = confirmed identities.
@@ -162,7 +165,13 @@ def parse_spec(text):
 def select_rows(replay, spec):
     """One replay row per session (the "ALL" camera rows) matching spec; checks uniqueness."""
     d = replay[replay["camera"].astype(str) == "ALL"] if "camera" in replay else replay
+    if "vote_norm" not in spec:
+        spec = {**spec, "vote_norm": "k"}  # a spec that does not name the vote normalisation is the default rule
     for k, v in spec.items():
+        if k == "vote_norm":  # blank, NaN or no column (replay tables of before the variant) mean "k"
+            col = d[k].astype(object).where(d[k].notna(), "k").astype(str).replace("", "k") if k in d else "k"
+            d = d[col == v] if k in d else (d if v == "k" else d.iloc[:0])
+            continue
         col = d[k]
         if pd.api.types.is_numeric_dtype(col):
             d = d[np.isclose(col.astype(float), float(v))]

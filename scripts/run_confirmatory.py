@@ -185,19 +185,27 @@ def stats_has_cluster_by():
 
 PRIMARY = 'conf_b4_n3'  # the primary rule of the protocol (section 10): B4 with n_min 3, gap 0
 RULES = [('B4n3', 'rule=B4,n_min=3'), ('B2', 'rule=B2'), ('B0', 'rule=B0'), ('B1', 'rule=B1'),
-         ('B3', 'rule=B3'), ('B4', 'rule=B4,n_min=1')]
+         ('B3', 'rule=B3'), ('B4', 'rule=B4,n_min=1'),
+         ('B4n3vn', 'rule=B4,n_min=3,vote_norm=candidate'), ('B2vn', 'rule=B2,vote_norm=candidate')]
 HEADLINE = ('B4n3', 'B2')  # next to FAD hits 3 / interval 5 s these are the rules of --set primary
+# Pre-declared SECONDARY (protocol section 10): the same two rules with the vote count / min(K, vectors of the
+# candidate). Own presets and own rows (vote_norm = candidate); never the reference and never mixed with B4n3 / B2.
+VOTE_NORM_RULES = ('B4n3vn', 'B2vn')
+VOTE_NORM_PRESETS = (('b4n3vn', 'conf_b4_n3_vn'), ('b2vn', 'conf_b2_vn'))
 
 
 def rule_specs(baseline=False, which='all'):
     """The --rule arguments of analysis.stats; the first (B4n3, the primary rule) is the reference of the
     paired differences. baseline: only the rules a baseline embedder runs (B4n3, B2, B0, FAD).
     which = 'primary': only the headline rules B4n3, B2 and FAD hits 3 / 5 s (no prototypes)."""
-    names = HEADLINE if which == 'primary' else ('B4n3', 'B2', 'B0') if baseline else [n for n, _ in RULES]
+    names = HEADLINE if which == 'primary' else ('B4n3', 'B2', 'B0') if baseline else \
+        [n for n, _ in RULES if n not in VOTE_NORM_RULES]
     specs = [f'{n}:{dict(RULES)[n]},gallery=full' for n in names]
     for h, s, p in (FAD_GRID if which != 'primary' else [(3, 5, 0)]):
         name = f"FAD{'p' if p else ''}_h{h}_s{s}"
         specs.append(f'{name}:rule=FAD,hits={h},sample_interval={s},fad_prototypes={p},gallery=full')
+    if not baseline:  # the secondary variant, after everything else (the first rule stays the reference)
+        specs += [f'{n}:{dict(RULES)[n]},gallery=full' for n in VOTE_NORM_RULES]
     return specs
 
 
@@ -320,6 +328,8 @@ class Runner:
                                                          fad_grid[0], '--hits', fad_grid[1]]
                   + (['--fad_prototypes'] if p else []), p)
                  for p in ((0,) if self.which == 'primary' else (0, 1))]
+        if not self.thr:  # SECONDARY vote_norm = candidate (a baseline embedder runs only B4n3, B2, B0, FAD)
+            runs += [(short, preset, ['--preset', preset], 0) for short, preset in VOTE_NORM_PRESETS]
         for short, preset, extra, proto in runs:
             out_csv, dump = d / f'replay_{short}_full.csv', d / f'accepted_{short}_full.csv'
             self.replay(d / 'mapping.csv', gal, out_csv, dump, extra)

@@ -1,7 +1,7 @@
 """Secondary endpoints of the confirmatory protocol, section 12.2: non-enrolled probes and per-face rates.
 
 Per variant (rule, tau, delta, rho, top_k, n_min, min_gap, d_min, hits, sample_interval, fad_prototypes,
-preset, class, gallery: the columns analysis/audit_confirmations.py uses), over the test sessions of the
+vote_norm, preset, class, gallery: the columns analysis/audit_confirmations.py uses), over the test sessions of the
 session level (session strings "<class>|<session>", not the per-camera ones), pooled over classes:
 
 Per face (paper Table 5). Faces = the aligned faces of the labelled test tracks (the replay skips the

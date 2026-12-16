@@ -2,6 +2,8 @@ import argparse
 from dataclasses import dataclass, replace
 from typing import Dict
 
+from core.decision import VOTE_NORMS
+
 # Frozen operating points of the paper (notes/paper_notes.md, section 1.7, Table 6; K = 200 from
 # section 1.3 item 5; B3 D_min = 1 s and B4 N_min = 1, g = 0 from the Table 6 footnote).
 # analysis/replay.py imports this table. Online, a preset also sets n_min = 1 and min_gap = 0
@@ -15,8 +17,17 @@ PRESETS: Dict[str, dict] = {
     # Provisional primary rule of the confirmatory protocol (docs/confirmatory_protocol.md section 10,
     # pending user approval): the B2 decision, confirmed by 3 accepted faces (no minimum gap).
     "conf_b4_n3": dict(rule="B4", tau=0.62, delta=0.20, rho=0.8, top_k=200, n_min=3, min_gap=0.0),
+    # Pre-declared SECONDARY of the confirmatory protocol (section 10): the same rules with the vote
+    # normalised by the candidate's gallery size, count / min(K, vectors of the candidate), so that a
+    # student with fewer than rho * K vectors can still be confirmed. Never mixed with the rules above
+    # (vote_norm is a column of every replay, audit and statistics table).
+    "conf_b4_n3_vn": dict(rule="B4", tau=0.62, delta=0.20, rho=0.8, top_k=200, n_min=3, min_gap=0.0,
+                          vote_norm="candidate"),
+    "conf_b2_vn": dict(rule="B2", tau=0.62, delta=0.20, rho=0.8, top_k=200, vote_norm="candidate"),
 }
 ONLINE_PRESET_DEFAULTS = dict(n_min=1, min_gap=0.0)
+# Vote normalisations the online recognizer (core/recognizer.py) implements; the offline replay has both.
+ONLINE_VOTE_NORMS = ("k",)
 
 
 @dataclass
@@ -55,6 +66,9 @@ class RecognitionConfig:
         from B4 in their tau, delta, rho and n_min = 1, min_gap = 0, which a preset sets.
     d_min : float
         Seconds on screen that confirm a student under rule B3.
+    vote_norm : str
+        "k" (default, the paper): the vote is count / K. "candidate": count / min(K, vectors of the
+        candidate identity in the gallery). Offline replay only; the online recognizer refuses it.
     skip_unaligned : bool
         Faces without 5 landmarks are not recognized (the paper). False resizes the box and
         recognizes it anyway (the old fallback). Has no effect with align off or legacy.
@@ -85,6 +99,7 @@ class RecognitionConfig:
     min_gap: float = 2.0
     rule: str = "B4"
     d_min: float = 1.0
+    vote_norm: str = "k"
     skip_unaligned: bool = True
     legacy: bool = False
 
@@ -92,7 +107,17 @@ class RecognitionConfig:
 def config_from_preset(name: str, **overrides) -> RecognitionConfig:
     """RecognitionConfig of a paper preset; overrides replace single fields."""
     values = {**ONLINE_PRESET_DEFAULTS, **PRESETS[name], **overrides}
-    return replace(RecognitionConfig(), **values)
+    return _check_online(replace(RecognitionConfig(), **values))
+
+
+def _check_online(config: RecognitionConfig) -> RecognitionConfig:
+    """The online recognizer only has the vote count / K: refuse the others instead of ignoring them."""
+    if config.vote_norm not in VOTE_NORMS:
+        raise ValueError(f"vote_norm must be one of {VOTE_NORMS}, not {config.vote_norm!r}")
+    if config.vote_norm not in ONLINE_VOTE_NORMS:
+        raise ValueError(f"vote_norm {config.vote_norm!r} is implemented in the offline replay only "
+                         "(analysis/replay.py); the online recognizer would silently use count / K")
+    return config
 
 
 class _Explicit(argparse.Action):
@@ -136,6 +161,8 @@ def add_recognition_args(parser: argparse.ArgumentParser):
         help='Confirmation rule; B3 = d_min seconds on screen, others count recognitions')
     add('--d_min', type=float, default=defaults.d_min,
         help='Seconds on screen that confirm a student under --rule B3')
+    add('--vote_norm', choices=VOTE_NORMS, default=defaults.vote_norm,
+        help='Vote ratio: k = count / K (paper), candidate = count / min(K, vectors of the candidate)')
     add('--keep_unaligned', dest='skip_unaligned', nargs=0, const=False,
         default=defaults.skip_unaligned,
         help='Recognize faces without landmarks too (the paper skips them)')
@@ -148,11 +175,11 @@ def recognition_config_from_args(args) -> RecognitionConfig:
     values = {name: getattr(args, name) for name in RecognitionConfig.__dataclass_fields__}
     preset = getattr(args, 'preset', None)
     if preset is None:
-        return RecognitionConfig(**values)
+        return _check_online(RecognitionConfig(**values))
     explicit = getattr(args, 'explicit', set())
     values.update({k: v for k, v in {**ONLINE_PRESET_DEFAULTS, **PRESETS[preset]}.items()
                    if k not in explicit})
-    return RecognitionConfig(**values)
+    return _check_online(RecognitionConfig(**values))
 
 
 def parse_args():

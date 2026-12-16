@@ -133,13 +133,14 @@ def test_restrict_replay():
 
 def test_rule_specs_first_is_the_primary_rule():
     s = RC.rule_specs()
-    assert s[0].startswith('B4n3:rule=B4,n_min=3') and len(s) == 6 + 8
+    assert s[0].startswith('B4n3:rule=B4,n_min=3') and len(s) == 6 + 8 + 2  # + the secondary B4n3vn, B2vn (last)
     assert len({x.split(':')[0] for x in s}) == len(s)
     assert [x.split(':')[0] for x in RC.rule_specs(baseline=True)[:3]] == ['B4n3', 'B2', 'B0']
     assert len(RC.rule_specs(baseline=True)) == 3 + 8
     p = RC.rule_specs(which='primary')
-    assert p[:2] == ['B4n3:rule=B4,n_min=3,gallery=full', 'B2:rule=B2,gallery=full'] and len(p) == 3
+    assert p[:2] == ['B4n3:rule=B4,n_min=3,gallery=full', 'B2:rule=B2,gallery=full'] and len(p) == 3 + 2
     assert p[2].startswith('FAD_h3_s5:rule=FAD,hits=3,sample_interval=5')
+    assert [x.split(':')[0] for x in p[3:]] == ['B4n3vn', 'B2vn']
 
 
 def test_stats_refused_without_cluster_by(monkeypatch, tmp_path):
@@ -156,7 +157,9 @@ def test_end_to_end(world, tmp_path):
              '--logs', str(world / 'logs'), '--index', str(world / 'index.csv'), '--out_root', str(out),
              '--n_boot', '40', '--dev_session_clusters', '--no_pose_gate'])
     rep = pd.read_csv(out / 'replay_all.csv')
-    assert set(rep.preset) == {f'paper_b{i}' for i in range(5)} | {'fad', 'conf_b4_n3'}
+    assert set(rep.preset) == {f'paper_b{i}' for i in range(5)} | {'fad', 'conf_b4_n3', 'conf_b4_n3_vn', 'conf_b2_vn'}
+    vn = rep[rep.preset.isin(['conf_b4_n3_vn', 'conf_b2_vn'])]  # secondary rows, own variant column
+    assert set(vn.vote_norm) == {'candidate'} and set(rep[~rep.index.isin(vn.index)].vote_norm) == {'k'}
     b4 = rep[(rep.camera == 'ALL') & (rep.rule == 'B4')]
     assert set(b4[b4.preset == 'conf_b4_n3'].n_min) == {3.0} and set(b4[b4.preset == 'paper_b4'].n_min) == {1.0}
     assert set(rep.gallery) == {'full'} and set(rep['class']) == {'X'}
@@ -186,7 +189,12 @@ def test_end_to_end(world, tmp_path):
     assert info['commit'] and info['statistics_run'] is True and info['pose_gate'] is None
     assert (out / 'probes/face_rates.csv').exists() and (out / 'probes/nonenrolled_probes.csv').exists()
     assert (out / 'stats_pooled/metrics.csv').exists()
-    assert 'B4n3' in set(pd.read_csv(out / 'stats_pooled/metrics.csv').rule)
+    assert {'B4n3', 'B2vn', 'B4n3vn'} <= set(pd.read_csv(out / 'stats_pooled/metrics.csv').rule)
+    for f in ('accepted_all.csv', 'audit_all.csv'):  # accepted / audit rows carry the variant
+        t = pd.read_csv(out / f)
+        assert 'vote_norm' in t.columns or f == 'audit_all.csv'
+    assert set(pd.read_csv(out / 'accepted_all.csv').vote_norm) == {'k', 'candidate'}
+    assert set(pd.read_csv(out / 'probes/face_rates.csv').vote_norm) == {'k', 'candidate'}
 
 
 def test_end_to_end_with_pose_gate(world, tmp_path):
@@ -211,7 +219,7 @@ def test_end_to_end_with_pose_gate(world, tmp_path):
     assert params['pose_min_score'] == 0.3 and params['pose_max_yaw'] == 1.0 and params['pose_max_height'] == 2.5
     assert (out / 'X/gallery_lco_SER2/params_v1.json').exists()  # leave-camera-out galleries are gated too
     rep = pd.read_csv(out / 'replay_all.csv')
-    assert set(rep.preset) == {'conf_b4_n3', 'paper_b2', 'fad'}
+    assert set(rep.preset) == {'conf_b4_n3', 'paper_b2', 'fad', 'conf_b4_n3_vn', 'conf_b2_vn'}
     fad = rep[(rep.camera == 'ALL') & (rep.rule == 'FAD')]
     assert set(zip(fad.hits, fad.sample_interval)) == {(3.0, 5.0)}
     assert json.loads((out / 'run_info.json').read_text())['pose_gate']['max_yaw'] == 1.0
