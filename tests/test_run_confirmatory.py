@@ -402,7 +402,7 @@ def test_guard_tag_must_be_an_ancestor(tmp_path):
 
 
 def test_real_xyz_sessions_are_guarded_but_test_worlds_are_not(monkeypatch, tmp_path):
-    assert RC.protected_classes(['X', 'Y', 'Z'], RC.CLASSES) == ['X', 'Y', 'Z']
+    assert RC.protected_classes(['X', 'Y', 'Z', 'W'], RC.CLASSES) == ['X', 'Y', 'Z', 'W']
     assert RC.protected_classes(['X', 'class_1'], {'X': ['e1', 't1'], 'class_1': ['2025-07-15_evening']}) == []
     monkeypatch.setattr(RC, 'git_rc', lambda *a, **k: 1)  # whatever the repo state, the tags are not found
     with pytest.raises(SystemExit, match='REFUSED'):

@@ -5,6 +5,18 @@ Impostor pair: faces from two sessions that cannot share a person: different cla
 same generic label (default 'other_class') in different sessions. Two tracks of one session are
 never an impostor pair (an ID switch may make them the same person).
 
+Camera strata use the physical camera (column camera of pairs.csv and of each face, "cam"):
+camera_serial of --cameras_index (downloads/logs/index.csv) overridden by --overrides
+(docs/camera_overrides.csv), shown as camera_name where known. The clip file stem stays in the
+face key (camera_a, camera_b). Clips whose camera is unidentified get no camera stratum.
+
+Uncertainty (--n_boot, CLI default 1000): percentile 95% intervals for TAR@FAR 1e-3 and EER from
+a cluster bootstrap over tracks. Tracks are drawn with replacement; a genuine pair is weighted by
+its track's multiplicity, an impostor pair by the product of its two. There are no identity
+labels, so one person's many tracks count as independent and the intervals are optimistically
+narrow. Pair sampling noise is not included. Draws (boot.csv) are aligned across embedders that
+score the same pairs, so differences can be taken draw by draw.
+
 Index CSV (downloads/logs/index.csv): one row per log directory with columns
   log_dir      directory of <camera>.csv/.npy/.json (absolute, or relative to --logs / cwd)
   class_label  e.g. class_1, other_class
@@ -41,6 +53,8 @@ from analysis.logio import list_logs, load_log
 FARS = (1e-2, 1e-3, 1e-4)
 KEY = ["dir", "camera", "frame", "track_id"]
 SIZE_BINS = (0, 20, 30, 40, 60, 1e9)
+UNKNOWN_CAM = "UNIDENTIFIED"
+BOOT_FAR = 1e-3
 
 
 # ---------------------------------------------------------------- index
@@ -71,10 +85,27 @@ def _lookup(index, root):
     return out
 
 
+def read_cameras(cameras_index=None, overrides=None):
+    """Maps (log dir name, clip stem) -> physical camera. Missing files are skipped."""
+    serial, names = {}, {}
+    for path in (cameras_index, overrides):  # overrides come last and win
+        if not path or not Path(path).exists():
+            continue
+        for r in pd.read_csv(path).to_dict("records"):
+            s = r.get("camera_serial")
+            if pd.isna(s):
+                continue
+            serial[(Path(r["log_dir"]).name, r["camera"])] = s
+            n = r.get("camera_name")
+            if s != UNKNOWN_CAM and isinstance(n, str) and n != "unknown":
+                names[s] = n
+    return {k: names.get(s, s) for k, s in serial.items()}
+
+
 # ---------------------------------------------------------------- collecting faces
 
 
-def collect(root, index, rng=None, faces_per_track=10, aligned_only=False, need=None):
+def collect(root, index, rng=None, faces_per_track=10, aligned_only=False, need=None, cams=None):
     """Reads logs and keeps a subset of faces.
 
     Sampling mode (need=None): up to faces_per_track random faces per track.
@@ -112,8 +143,9 @@ def collect(root, index, rng=None, faces_per_track=10, aligned_only=False, need=
             continue
         faces["class_label"] = rows[0].class_label
         faces["session"] = rows[0].session
+        faces["cam"] = (cams or {}).get((Path(log_dir).name, camera), camera.split("__")[0])
         faces["h"] = faces["y2"] - faces["y1"]
-        parts.append(faces[KEY + ["time_sec", "h", "class_label", "session"]])
+        parts.append(faces[KEY + ["time_sec", "h", "class_label", "session", "cam"]])
         embs.append(emb[faces["row"].to_numpy()])
     if not parts:
         return pd.DataFrame(columns=KEY), np.empty((0, 512), np.float32), skipped
@@ -214,6 +246,77 @@ def metric_row(stratum, gen, imp):
     return row
 
 
+def _strata(pairs):
+    """(name, genuine pairs, impostor pairs) for all, per camera and per face height."""
+    gen_p = pairs[pairs["label"] == 1]
+    imp_g = pairs[(pairs["label"] == 0) & (pairs["scope"] == "global")]
+    strata = [("all", gen_p, imp_g)]
+    for cam, g in gen_p[gen_p["camera"] != UNKNOWN_CAM].groupby("camera"):
+        imp_c = pairs[(pairs["label"] == 0) & (pairs["scope"] == "cam") & (pairs["camera"] == cam)]
+        strata.append((f"camera={cam}", g, imp_c))
+    for lo, hi in zip(SIZE_BINS[:-1], SIZE_BINS[1:]):
+        name = f"height={lo:g}-{hi:g}" if hi < 1e8 else f"height>={lo:g}"
+        sel = lambda d: d[(d["min_h"] >= lo) & (d["min_h"] < hi)]
+        strata.append((name, sel(gen_p), sel(imp_g)))
+    return strata
+
+
+def weighted_metrics(gen, imp, far=BOOT_FAR):
+    """Returns f(w_gen, w_imp) -> (TAR@FAR, EER) with integer pair weights; scores sorted once."""
+    og, oi = np.argsort(gen, kind="stable"), np.argsort(imp, kind="stable")
+    g, i = gen[og], imp[oi]
+    thr = np.unique(np.concatenate([g, i]))
+    i_below, g_below = np.searchsorted(i, thr, "left"), np.searchsorted(g, thr, "left")
+
+    def f(w_gen, w_imp):
+        cg = np.concatenate([[0], np.cumsum(w_gen[og])])
+        ci = np.concatenate([[0], np.cumsum(w_imp[oi])])
+        ng, ni = cg[-1], ci[-1]
+        if ng == 0 or ni == 0:
+            return np.nan, np.nan
+        # impostor weight above the threshold must be at most floor(far * ni)
+        k = np.floor(far * ni)
+        j = np.searchsorted(ci, ni - k, "left") - 1
+        tar = 1.0 if k >= ni else (ng - cg[np.searchsorted(g, i[j], "right")]) / ng
+        fa, fr = 1 - ci[i_below] / ni, cg[g_below] / ng
+        m = np.argmin(np.abs(fa - fr))
+        return float(tar), float((fa[m] + fr[m]) / 2)
+
+    return f
+
+
+def bootstrap(pairs, n_boot=1000, seed=0, drop_low_genuine=False, low_cos=0.2):
+    """Track-cluster bootstrap. Returns DataFrame stratum, draw, tar (at BOOT_FAR), eer."""
+    if drop_low_genuine:
+        pairs = pairs[(pairs["label"] == 0) | (pairs["cos"] >= low_cos)]
+    pairs = pairs.reset_index(drop=True)
+    cols = [[f"{c}_{s}" for c in ("dir", "camera", "track_id")] for s in "ab"]
+    both = pd.concat([pairs[c].set_axis(["d", "c", "t"], axis=1) for c in cols])
+    codes = both.groupby(["d", "c", "t"]).ngroup().to_numpy()
+    ta, tb = codes[: len(pairs)], codes[len(pairs) :]
+    n_tracks = codes.max() + 1
+    strata = []
+    for name, g, i in _strata(pairs):
+        if len(g) and len(i):
+            f = weighted_metrics(g["cos"].to_numpy(), i["cos"].to_numpy())
+            strata.append((name, f, ta[g.index], ta[i.index], tb[i.index]))
+    rng = np.random.default_rng(seed)
+    out = []
+    for draw in range(n_boot):
+        m = np.bincount(rng.integers(0, n_tracks, n_tracks), minlength=n_tracks)
+        for name, f, g, ia, ib in strata:
+            out.append((name, draw, *f(m[g], m[ia] * m[ib])))
+    return pd.DataFrame(out, columns=["stratum", "draw", "tar", "eer"])
+
+
+def intervals(boot):
+    """95% percentile intervals per stratum from bootstrap draws."""
+    q = boot.groupby("stratum")[["tar", "eer"]].quantile([0.025, 0.975]).unstack()
+    names = {"tar": f"tar@{BOOT_FAR:g}", "eer": "eer"}
+    q.columns = [f"{names[m]}_{'lo' if p < 0.5 else 'hi'}" for m, p in q.columns]
+    return q.reset_index()
+
+
 def evaluate(pairs, low_cos=0.2, drop_low_genuine=False):
     """pairs: DataFrame with label (1 genuine / 0 impostor), cos, camera, min_h, scope.
 
@@ -222,8 +325,9 @@ def evaluate(pairs, low_cos=0.2, drop_low_genuine=False):
     Returns (metrics, roc, contamination) DataFrames.
     """
     gen_all = pairs[pairs["label"] == 1]
+    gen_cam = gen_all[gen_all["camera"] != UNKNOWN_CAM]
     contam = []
-    for cam, g in [("all", gen_all), *gen_all.groupby("camera")]:
+    for cam, g in [("all", gen_all), *gen_cam.groupby("camera")]:
         imp = pairs[
             (pairs["label"] == 0)
             & (
@@ -245,23 +349,8 @@ def evaluate(pairs, low_cos=0.2, drop_low_genuine=False):
         )
     if drop_low_genuine:
         pairs = pairs[(pairs["label"] == 0) | (pairs["cos"] >= low_cos)]
-    gen_p = pairs[pairs["label"] == 1]
-    imp_g = pairs[(pairs["label"] == 0) & (pairs["scope"] == "global")]
-    strata = [("all", gen_p, imp_g)]
-    for cam, g in gen_p.groupby("camera"):
-        strata.append(
-            (
-                f"camera={cam}",
-                g,
-                pairs[(pairs["label"] == 0) & (pairs["scope"] == "cam") & (pairs["camera"] == cam)],
-            )
-        )
-    for lo, hi in zip(SIZE_BINS[:-1], SIZE_BINS[1:]):
-        name = f"height={lo:g}-{hi:g}" if hi < 1e8 else f"height>={lo:g}"
-        sel = lambda d: d[(d["min_h"] >= lo) & (d["min_h"] < hi)]
-        strata.append((name, sel(gen_p), sel(imp_g)))
     metrics, roc = [], []
-    for name, g, i in strata:
+    for name, g, i in _strata(pairs):
         g, i = g["cos"].to_numpy(), i["cos"].to_numpy()
         metrics.append(metric_row(name, g, i))
         roc += [
@@ -297,12 +386,12 @@ def build_pairs(
         parts.append(d)
 
     gi, gj = genuine_pairs(faces, rng, min_dt, genuine_per_track)
-    add(gi, gj, 1, "global", faces.loc[gi, "camera"].to_numpy())
+    add(gi, gj, 1, "global", faces.loc[gi, "cam"].to_numpy())
     ii, jj = impostor_pairs(faces, rng, n_impostor, generic)
     add(ii, jj, 0, "global", "any")
-    for cam in sorted(faces["camera"].unique()):
+    for cam in sorted(set(faces["cam"]) - {UNKNOWN_CAM}):
         ci, cj = impostor_pairs(
-            faces, rng, n_impostor, generic, pool=np.flatnonzero(faces["camera"] == cam)
+            faces, rng, n_impostor, generic, pool=np.flatnonzero(faces["cam"] == cam)
         )
         add(ci, cj, 0, "cam", cam)
     return pd.concat(parts, ignore_index=True)
@@ -333,22 +422,30 @@ def run(
     pairs_in=None,
     aligned_only=False,
     generic=("other_class",),
+    cameras_index=None,
+    overrides=None,
+    n_boot=0,
 ):
     """Full pipeline; writes the output files and returns the summary dict."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(seed)
     index = read_index(index_csv)
+    cams = read_cameras(cameras_index, overrides)
     if pairs_in:
         pairs = pd.read_csv(pairs_in)
         need = pd.concat([pairs[[f"{c}_{s}" for c in KEY]].set_axis(KEY, axis=1) for s in "ab"])
-        faces, emb, skipped = collect(logs, index, aligned_only=aligned_only, need=need)
+        faces, emb, skipped = collect(logs, index, aligned_only=aligned_only, need=need, cams=cams)
     else:
-        faces, emb, skipped = collect(logs, index, rng, faces_per_track, aligned_only)
+        faces, emb, skipped = collect(logs, index, rng, faces_per_track, aligned_only, cams=cams)
         pairs = build_pairs(faces, rng, min_dt, genuine_per_track, n_impostor, generic)
     pairs, dropped = score_pairs(pairs, faces, emb)
     pairs.to_csv(out_dir / "pairs.csv", index=False)
     metrics, roc, contam = evaluate(pairs, low_cos, drop_low_genuine)
+    if n_boot:
+        boot = bootstrap(pairs, n_boot, seed, drop_low_genuine, low_cos)
+        boot.to_csv(out_dir / "boot.csv", index=False)
+        metrics = metrics.merge(intervals(boot), on="stratum", how="left")
     metrics.to_csv(out_dir / "metrics.csv", index=False)
     roc.to_csv(out_dir / "roc.csv", index=False)
     contam.to_csv(out_dir / "contamination.csv", index=False)
@@ -362,6 +459,7 @@ def run(
         "drop_low_genuine": drop_low_genuine,
         "low_cos": low_cos,
         "min_dt": min_dt,
+        "n_boot": n_boot,
         "pairs_in": str(pairs_in) if pairs_in else None,
     }
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2))
@@ -394,6 +492,9 @@ def main():
     ap.add_argument("--aligned_only", action="store_true")
     ap.add_argument("--generic_labels", nargs="*", default=["other_class"])
     ap.add_argument("--pairs_in", default=None, help="pairs.csv of another run to re-score")
+    ap.add_argument("--cameras_index", default="downloads/logs/index.csv")
+    ap.add_argument("--overrides", default="docs/camera_overrides.csv")
+    ap.add_argument("--n_boot", type=int, default=1000, help="track bootstrap draws (0: none)")
     a = ap.parse_args()
     print(
         json.dumps(
@@ -411,6 +512,9 @@ def main():
                 a.pairs_in,
                 a.aligned_only,
                 tuple(a.generic_labels),
+                a.cameras_index,
+                a.overrides,
+                a.n_boot,
             ),
             indent=2,
         )

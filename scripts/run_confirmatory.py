@@ -17,7 +17,7 @@ in index.csv must be present. --landmarks_root reuses the landmark tables of an 
 or, for baselines, the kept-face manifests of the embedder A run (same faces, same gate setting).
 Only calls the commands of the protocol; every command is printed. CPU only (CUDA_VISIBLE_DEVICES= ).
 
-  python scripts/run_confirmatory.py [--classes X Y Z] [--out_root downloads/confirmatory]
+  python scripts/run_confirmatory.py [--classes X Y Z W] [--out_root downloads/confirmatory]
 
 Baseline embedders (--emb_root): refused unless the thresholds are explicit and the output is separate.
 Give --tau --delta --rho --tau_b0 [--top_k 200] or a file with lines "tau: 0.31" (also delta, rho, tau_b0,
@@ -70,7 +70,7 @@ REAL_LOGS = ROOT / 'downloads' / 'logs'
 LOCK_SUFFIXES = ('.csv', '.npy', '.json')
 CALIB_DIR = 'downloads/results/baseline_calib_ungated'
 KNOWN_EMBEDDERS = (('QCFace', 'Q'), ('E_', 'E'), ('D_', 'D'))  # folder name prefix -> letter
-PROTECTED_SESSIONS = {s for c in ('X', 'Y', 'Z') for s in CLASSES.get(c, [])}  # real X/Y/Z logs: guarded
+PROTECTED_SESSIONS = {s for ss in CLASSES.values() for s in ss}  # real X/Y/Z/W logs: guarded
 
 
 def read_thresholds(path):
@@ -514,7 +514,7 @@ def file_sha1(path):
 
 
 def _real_csvs(real_logs):
-    """{size: [paths]} of the clip csv logs of the real X/Y/Z sessions."""
+    """{size: [paths]} of the clip csv logs of the real X/Y/Z/W sessions."""
     out = {}
     for s in sorted(PROTECTED_SESSIONS):
         for p in sorted((Path(real_logs) / s).glob('*.csv')):
@@ -523,9 +523,9 @@ def _real_csvs(real_logs):
 
 
 def protected_classes(classes, cfg, logs=None, emb_root=None, real_logs=REAL_LOGS):
-    """Classes that are, or may be, the real X/Y/Z: a session name (trailing slashes ignored) of
-    analysis.track_cluster.CLASSES; or a log folder that resolves (symlinks too) to a real X/Y/Z session
-    folder; or a clip .csv under --logs / --emb_root with the same sha1 as a real X/Y/Z log. Synthetic
+    """Classes that are, or may be, the real X/Y/Z/W: a session name (trailing slashes ignored) of
+    analysis.track_cluster.CLASSES; or a log folder that resolves (symlinks too) to a real X/Y/Z/W session
+    folder; or a clip .csv under --logs / --emb_root with the same sha1 as a real X/Y/Z/W log. Synthetic
     worlds and class_1 are not guarded. Stops honest mistakes (renamed sessions), not an attacker."""
     real_dirs = {(Path(real_logs) / s).resolve() for s in PROTECTED_SESSIONS}
     real = None
@@ -606,7 +606,7 @@ def _verify_lock(lock, root, bad):
 
 
 def check_locks(guarded, labels_root, root=ROOT, cfg=None, needed=(), baseline_needed=None):
-    """Refuses (SystemExit) a replay of real X/Y/Z classes unless: both tags exist and are ancestors of
+    """Refuses (SystemExit) a replay of real X/Y/Z/W classes unless: both tags exist and are ancestors of
     HEAD; tracked files are clean; the sessions and their roles equal analysis.track_cluster.CLASSES (cfg);
     docs/confirmatory_locks.sha1 matches every file it lists and lists the labels.csv of each guarded class
     and every file in needed (the inputs actually read); for a baseline run (baseline_needed given) the
@@ -651,7 +651,7 @@ def check_locks(guarded, labels_root, root=ROOT, cfg=None, needed=(), baseline_n
                 bad.append(f'{len(absent)} embedder files are not in {BASELINES_LOCK_FILE}, e.g. '
                            f'{[str(p) for p in absent[:3]]}')
     if bad:
-        raise SystemExit('REFUSED: replay of real X/Y/Z classes ' + '/'.join(guarded) + ' needs the frozen '
+        raise SystemExit('REFUSED: replay of real X/Y/Z/W classes ' + '/'.join(guarded) + ' needs the frozen '
                          'protocol (docs/confirmatory_protocol.md section 15): ' + '; '.join(bad))
     return file_sha1(lock)
 
@@ -685,7 +685,7 @@ def ref_run_info(ref_root, labels_root=None, classes=()):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--classes', nargs='+', default=['X', 'Y', 'Z'])
+    ap.add_argument('--classes', nargs='+', default=list(CLASSES))
     ap.add_argument('--classes_json', help='{"X": [enroll, test, ...]} instead of analysis.track_cluster.CLASSES')
     ap.add_argument('--labels_root', default='downloads/labels')
     ap.add_argument('--logs', default='downloads/logs')

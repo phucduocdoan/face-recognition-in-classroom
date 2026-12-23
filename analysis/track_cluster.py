@@ -5,11 +5,14 @@ Usage:
 Writes downloads/labels/<class>/clusters.csv (+ crops/ with a few face crops per track, cut from
 the source video). Clips whose .csv/.npy/.json is missing are skipped; re-running is safe (existing
 crops are kept, labels.csv is never touched).
+--emb_only writes downloads/labels/<class>/track_emb.npz (one mean embedding per track of clusters.csv).
 Track key: (log_dir = session name, camera = clip name, track_id). --emb_root points at another
 embedder's tree (downloads/logs_emb/<model>) with the same layout as the logs.
 """
 import argparse
 import json
+import os
+import tempfile
 from pathlib import Path
 
 import cv2
@@ -30,6 +33,7 @@ CLASSES = {
     'X': ['2025-07-10_morning', '2025-07-15_morning', '2025-07-17_morning'],
     'Y': ['2025-07-10_afternoon', '2025-07-17_afternoon'],
     'Z': ['2025-07-11_afternoon', '2025-07-16_afternoon'],
+    'W': ['2025-07-11_morning', '2025-07-18_morning', '2025-07-25_morning'],  # protocol deviation D1
 }
 
 
@@ -165,10 +169,41 @@ def run(cls, sessions, logs_root, out_root, emb_root=None, threshold=0.5, min_wi
             'clips': len(by_clip)}
 
 
+def write_track_emb(cls, sessions, logs_root, out_root, emb_root=None, min_width=40, min_norm=20,
+                    min_faces=10, min_faces_test=5):
+    """Writes <out_root>/<cls>/track_emb.npz (keys log_dir, camera, track_id, emb): the mean L2-normalised
+    embedding of each track listed in that class's clusters.csv, from the same faces and filters as run()
+    (the review hub uses it to suggest already-labelled people). Tracks of clusters.csv that the filters
+    do not reproduce are left out and counted in the result. No video is read, no GPU is needed."""
+    logs_root, out_root = Path(logs_root), Path(out_root)
+    df = pd.read_csv(out_root / cls / 'clusters.csv')
+    want = {(r.log_dir, r.camera, int(r.track_id)) for r in df.itertuples()}
+    rows = []
+    for (ld, cam) in sorted({(a, b) for a, b, _ in want}):
+        mf = min_faces if ld == sessions[0] else min_faces_test
+        emb_dir = Path(emb_root) / ld if emb_root else None
+        for t in good_tracks(logs_root / ld, cam, emb_dir, min_width, min_norm, mf):
+            if (ld, cam, t['track_id']) in want:
+                rows.append(t)
+    fd, tmp = tempfile.mkstemp(dir=out_root / cls, suffix='.tmp')  # whole file or none: the hub reads it live
+    try:
+        with os.fdopen(fd, 'wb') as f:
+            np.savez(f,
+                     log_dir=np.array([t['log_dir'] for t in rows], dtype=str),
+                     camera=np.array([t['camera'] for t in rows], dtype=str),
+                     track_id=np.array([t['track_id'] for t in rows], dtype=np.int64),
+                     emb=(np.array([t['emb'] for t in rows], dtype=np.float32) if rows
+                          else np.zeros((0, 512), np.float32)))  # no tracks: reshape(0, -1) would raise
+        os.replace(tmp, out_root / cls / 'track_emb.npz')
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+    return {'tracks': len(rows), 'in_clusters_csv': len(want), 'missing': len(want) - len(rows)}
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--class', dest='cls', required=True, help='X, Y, Z or a custom name')
-    ap.add_argument('--sessions', nargs='*', help='log session dirs (default: preset for X/Y/Z)')
+    ap.add_argument('--class', dest='cls', required=True, help='X, Y, Z, W or a custom name')
+    ap.add_argument('--sessions', nargs='*', help='log session dirs (default: preset for X/Y/Z/W)')
     ap.add_argument('--logs', default='downloads/logs')
     ap.add_argument('--emb_root', default=None, help='e.g. downloads/logs_emb/<model>')
     ap.add_argument('--out', default='downloads/labels')
@@ -178,8 +213,15 @@ def main():
     ap.add_argument('--min_faces', type=int, default=10, help='enroll session (first of --sessions)')
     ap.add_argument('--min_faces_test', type=int, default=5, help='test sessions (all but the first)')
     ap.add_argument('--crops', type=int, default=4, help='crops per track (0 = none)')
+    ap.add_argument('--emb_only', action='store_true',
+                    help='only write <out>/<class>/track_emb.npz for the tracks already in clusters.csv '
+                         '(CPU; run with CUDA_VISIBLE_DEVICES= OMP_NUM_THREADS=4)')
     a = ap.parse_args()
     sessions = a.sessions or CLASSES[a.cls]
+    if a.emb_only:
+        print(a.cls, write_track_emb(a.cls, sessions, a.logs, a.out, a.emb_root, a.min_width, a.min_norm,
+                                     a.min_faces, a.min_faces_test))
+        return
     print(a.cls, run(a.cls, sessions, a.logs, a.out, a.emb_root, a.threshold, a.min_width,
                      a.min_norm, a.min_faces, a.crops, a.min_faces_test))
 

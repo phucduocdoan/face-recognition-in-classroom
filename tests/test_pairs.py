@@ -90,3 +90,45 @@ def test_metrics_basic():
     i = np.linspace(-0.5, 0.5, 1000)
     assert P.tar_at_far(g, i, 1e-2) == 0.75
     assert P.eer(np.ones(10), -np.ones(10)) == 0.0
+
+
+def test_real_camera_strata(tmp_path):
+    root, idx = make_root(tmp_path)
+    for d in root.iterdir():  # clip stems, one per session
+        for ext in ("csv", "npy", "json"):
+            p = d / f"CAM_02.{ext}"
+            if p.exists():
+                p.rename(d / f"UNIDENTIFIED__{d.name}.{ext}")
+    rows = [
+        {"log_dir": f"x/{d}", "camera": f"UNIDENTIFIED__{d}", "camera_serial": "UNIDENTIFIED"}
+        for d in ("a1", "a2", "o1", "o2")
+    ]
+    pd.DataFrame(rows).to_csv(tmp_path / "cams.csv", index=False)
+    ov = [dict(r, log_dir=r["log_dir"][2:], camera_serial="SER1") for r in rows[:3]]
+    pd.DataFrame(ov).to_csv(tmp_path / "ov.csv", index=False)
+    P.run(
+        root,
+        idx,
+        tmp_path / "o",
+        n_impostor=500,
+        cameras_index=tmp_path / "cams.csv",
+        overrides=tmp_path / "ov.csv",
+        n_boot=20,
+    )
+    m = pd.read_csv(tmp_path / "o" / "metrics.csv").set_index("stratum")
+    cams = [s for s in m.index if s.startswith("camera=")]
+    assert cams == ["camera=SER1"]  # three clips pooled, the unidentified one left out
+    assert m.loc["camera=SER1", "n_impostor"] > 0
+    assert m.loc["all", "eer_lo"] <= m.loc["all", "eer_hi"]
+
+
+def test_weighted_metrics_match_repeated_pairs():
+    rng = np.random.default_rng(0)
+    g, i = rng.normal(0.5, 0.2, 300).round(2), rng.normal(0.0, 0.2, 5000).round(2)
+    f = P.weighted_metrics(g, i)
+    for w_g, w_i in [
+        (np.ones(300, int), np.ones(5000, int)),
+        (rng.integers(0, 4, 300), rng.integers(0, 4, 5000)),
+    ]:
+        rg, ri = np.repeat(g, w_g), np.repeat(i, w_i)
+        np.testing.assert_allclose(f(w_g, w_i), (P.tar_at_far(rg, ri, 1e-3), P.eer(rg, ri)))

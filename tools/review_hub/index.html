@@ -1,12 +1,14 @@
 <!doctype html>
 <html lang="vi"><head><meta charset="utf-8"><title>Kiểm tra dữ liệu</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<link rel="stylesheet" href="/style.css"></head><body>
+<link rel="stylesheet" href="/style.css?v=__V__"></head><body>
+<div id="stale" hidden>Trang đã được cập nhật. <button id="reload">Tải lại trang</button> <small>(các câu "Có" chưa gán nhóm sẽ phải trả lời lại)</small></div>
 <header>
   <nav>
     <button id="tabQ" class="tab on">1. Câu hỏi</button>
     <button id="tabL" class="tab">2. Gán nhãn khuôn mặt</button>
     <button id="tabD" class="tab">3. Vẽ khung khuôn mặt</button>
+    <button id="tabC" class="tab">4. Lớp học</button>
   </nav>
   <span id="saved"></span>
 </header>
@@ -24,30 +26,46 @@
   <details class="help" id="lhelp" open>
     <summary>Cách làm (đọc 20 giây)</summary>
     <ol>
-      <li>Mỗi lần màn hình chỉ hiện <b>một nhóm</b> ảnh mặt. Máy tự gom các ảnh trông giống nhau vào một nhóm, bạn kiểm tra lại.</li>
-      <li>Nếu <b>tất cả là cùng một người</b>: bấm <b>Người mới</b> (phím N), hoặc <b>Giống người đã gán</b> (phím S) rồi bấm vào khuôn mặt đúng.</li>
-      <li>Nếu <b>lẫn người khác</b> (phím M): bấm vào những ô KHÔNG thuộc nhóm, rồi bấm "Tách ra". Phần còn lại làm như bước 2.</li>
-      <li>Giảng viên, người ngoài lớp: <b>Không phải sinh viên</b> (G). Không nhìn rõ: <b>Không chắc</b> (B). Bấm nhầm: <b>Hoàn tác</b> (Z).</li>
+      <li>Máy hỏi từng hàng (mỗi hàng là một buổi học) so với <b>hàng mốc</b>: <b>Có</b> (Y) hoặc <b>Không</b> (N).</li>
+      <li>Không chắc thì bấm <b>Không rõ</b> (U): hàng đó được tách ra và đánh dấu "không chắc".</li>
+      <li>Trả lời xong các hàng, phần còn lại <b>tự thành người mới</b> và trang sang nhóm sau. Bấm nhầm: <b>Hoàn tác</b> (Z). Chưa quyết: <b>Để sau</b> (L); nhóm trước: <b>P</b>.</li>
+      <li>Gán xong thì sang <b>Nhóm đề xuất</b> (máy gom sẵn từng nhóm, nhóm <b>rất chắc</b> hỏi trước, nhóm <b>đáng ngờ</b> sau cùng và ghi lý do: bỏ tick người khác bằng phím 1-9, Enter gộp phần còn tick, N không ai trùng) hoặc <b>Gộp người</b> để gộp các ID là cùng một người (mỗi bước một người cùng các ứng viên giống nó: tick bằng phím 1-9, Enter xác nhận, N không ai trùng, U không rõ, L để sau, Z hoàn tác cả bước); xem hoặc sửa nhãn ở <b>Đã gán</b>.</li>
     </ol>
     <p>Mọi thao tác tự lưu ngay, góc trên bên phải sẽ hiện "Đã lưu". Có thể tắt trang và quay lại lúc nào cũng được.</p>
   </details>
   <div class="bar">
     Lớp <select id="cls"></select>
+    <button id="subFlow" class="subtab on">Hỏi có/không</button><button id="subDone" class="subtab">Đã gán</button><button id="subMerge" class="subtab">Gộp người</button><button id="subProp" class="subtab">Nhóm đề xuất</button>
     <div id="prog"><div id="progfill"></div></div><span id="progtxt"></span>
+  </div>
+  <div id="lassigned" hidden></div>
+  <div id="lmerge" hidden></div>
+  <div id="lprop" hidden></div>
+  <div id="lflow">
+  <div id="lnav" class="bar nav">
+    <button id="navprev" class="ghost">← Nhóm trước <kbd>P</kbd></button>
+    <b id="navpos"></b>
+    <button id="navnext" class="ghost">Nhóm sau →</button>
   </div>
   <div id="lbody"></div>
   <div id="lbtns" class="btns">
-    <button data-a="new" class="big">Cùng một người, người mới <kbd>N</kbd></button>
-    <button data-a="same" class="big">Giống người đã gán… <kbd>S</kbd></button>
-    <button data-a="mix" class="amber">Có lẫn người khác, tách ra <kbd>M</kbd></button>
-    <button data-a="notstudent" class="gray">Không phải sinh viên <kbd>G</kbd></button>
-    <button data-a="skip" class="gray">Không chắc <kbd>B</kbd></button>
+    <div id="flowbtns"></div>
+    <button data-a="later" class="gray">Để sau <kbd>L</kbd></button>
     <button data-a="back" class="ghost">Hoàn tác <kbd>Z</kbd></button>
+    <button id="toolsbtn" class="ghost">Công cụ khác</button>
+    <div id="tools" hidden>
+      <button data-a="new" class="big">Cùng một người, người mới</button>
+      <button data-a="same" class="big">Giống người đã gán… <kbd>S</kbd></button>
+      <button data-a="mix" class="amber">Có lẫn người khác, tách ra <kbd>M</kbd></button>
+      <button data-a="notstudent" class="gray">Không phải sinh viên <kbd>G</kbd></button>
+      <button data-a="skip" class="gray">Không chắc <kbd>B</kbd></button>
+    </div>
   </div>
   <div id="mixbar" class="btns" hidden>
     <span id="mixtxt"></span>
     <button id="mixgo" class="amber">Tách các ô đã chọn ra <kbd>Enter</kbd></button>
     <button id="mixcancel" class="ghost">Hủy <kbd>Esc</kbd></button>
+  </div>
   </div>
 </section>
 
@@ -75,9 +93,20 @@
   </div>
 </section>
 
+<section id="paneC" hidden>
+  <div class="bar cnav">
+    <button id="cprev" class="ghost">← Câu trước <kbd>←</kbd></button>
+    <b id="cpos"></b>
+    <button id="cnext" class="ghost">Câu sau → <kbd>→</kbd></button>
+    <span id="cprog"></span>
+    <span class="hint">Bấm ảnh: đổi khung 30% / 70%. Nút ⤢: phóng to.</span>
+  </div>
+  <div id="cbody"></div>
+</section>
+
 <div id="pick" class="modal" hidden><div class="box">
   <h3>Đây là người đã gán nào? <button id="pickclose" class="ghost">Đóng (Esc)</button></h3>
   <p class="hint">Bấm vào khuôn mặt đúng. Chữ dưới ảnh là mã người và số lượt đã gán.</p>
   <div id="pickgrid"></div></div></div>
 <div id="zoom" class="modal" hidden><img id="zoomimg" alt=""></div>
-<script src="/app.js"></script><script src="/det.js"></script></body></html>
+<script src="/app.js?v=__V__"></script><script src="/det.js?v=__V__"></script></body></html>

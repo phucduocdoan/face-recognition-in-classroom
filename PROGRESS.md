@@ -17,17 +17,26 @@ Revise and extend the IJIES paper (strategy A, see DECISIONS.md) using all downl
 
 ## Now
 
-- Protocol FROZEN 2026-12-16: git tag confirmatory-protocol-v1 (local, not pushed). Primary rule conf_b4_n3_vn, no gallery gate, paper B2 next to it, row for students with < 25 vectors. Any later change is a deviation (protocol section 15). Evidence: pytest tests → 263 passed; class_1 checks in downloads/results/vote_final/README.md (pilot 49/36/3 of 51; 12 negatives: only the real ID 34; 17/07 evening falsely confirms ID 30, the known cost of no gate).
-- Baseline thresholds recalibrated on the ungated gallery (docs/baseline_thresholds.md): B2 points Q .76/.38/.8, E .76/.36/.8, D .62/.40/.8; B0 tau .90/.82/.82. The frozen ArcFace points also fail checks there (B2 4-5 of 32, B0 8-9); kept by the no-recalibration rule, must be stated in the paper.
-- WAITING ON USER: label class X on the hub, tab 2 (13:24: 1 of 143 clusters saved). Then the main agent compares with downloads/results/cluster_agree_X/README.md (possible mixes s015, s020, s004, s070, s075; best same-person pairs s007+s080, s037+s075, s015+s066) and asks only about conflicts; then Y and Z.
-- 346 MB of our old scratch files in /tmp/claude-1008/s/356033156116: move to /mnt/ssd when the running jobs end.
-- B4: one-pass re-embed Q,E,D running (log downloads/logs_emb_multi.out). Target is 97 logs per model (the earlier "58" was wrong). Died 21:32 with the session, restarted 2026-12-16 00:31: 15/07 evening and X done. Died again about 04:12 with the session at 54/97 (E, D), restarted 2026-12-16 09:45 (machine load now 2, not 30). Resume after a session restart: `.venv/bin/python scripts/reembed.py --index downloads/logs/index.csv --embedder Q,E,D --device cuda --sessions 2025-07-15_evening 2025-07-10_morning 2025-07-15_morning 2025-07-17_morning 2025-07-10_afternoon 2025-07-17_afternoon 2025-07-11_afternoon 2025-07-16_afternoon`. Then: analysis.pairs on the same pairs, AdaFace track_cluster to a separate --out, cluster_agree.
-- Review hub: `.venv/bin/python tools/review_hub/server.py` → http://127.0.0.1:8890. It dies with the session; restart it. Tabs: questions, face labelling (biggest cluster first), detection boxes (144 frames, annotator A). Screenshots downloads/preview/hub_p3/shots/. Questions answered by the user (58 of 59). No X/Y/Z labels.csv saved yet.
-- 2026-12-16 12:12: Y fully embedded; AdaFace check of Y done (downloads/results/cluster_agree_Y/README.md): 201 vs 200 clusters, ARI 0.957, 8 possible mixes. Z embedding running (2 of 13+16 clips per model). X labels: 1 of 143 clusters saved (X01, 74 tracks), so no label check yet.
+- Protocol FROZEN 2026-12-16 (tag confirmatory-protocol-v1, local). Primary conf_b4_n3_vn, no gate, frozen B2 next to it, row for < 25 vectors. Deviations in protocol section 15: D1 class W added (2026-12-23), D2 actual labelling procedure + pair benchmark on test sessions (2026-12-24).
+- Classes (user-confirmed from face recurrence downloads/results/recurrence/session_matrix.txt + whole-class frames): X 10/07 m → 15/07, 17/07 m; Y 10/07 a → 17/07 a; Z 11/07 a → 16/07 a; W 11/07 m → 18/07, 25/07 m. Not used: 16/06 a (paper demo, 8 people), 16/07 m (single session), 17/07 evening (other class). Answers in downloads/labels/class_confirm.csv.
+- WAITING ON USER: merge IDs into persons on hub tab 2 "Nhóm đề xuất" (tags rất chắc / bình thường / đáng ngờ; start with Z). IDs now X 85, Y 172, Z 142, W 243; proposals at thr .45 → persons X 60, Y 70, Z 61, W 71 (X has ~45 students per session; per-session ID counts X 69/56/68 mean splits also within sessions). The machine never merges labels (user, 2026-12-24). Clusters < 3 tracks stay unlabelled (X 52, Y 82, Z 51, W 48 clusters).
+- AdaFace hints: downloads/results/cluster_agree_{X,Y,Z,W}/ (W: ARI 0.912, 13 possible mixes, w_ids.csv).
+- Hub: .venv/bin/python tools/review_hub/server.py → 127.0.0.1:8890 (dies with the session; restart). Overview frames: .venv/bin/python -m http.server 8891 --bind 127.0.0.1 --directory downloads/preview/classes. auto_label.py must run with the hub stopped (file lock + undo reset).
+- Re-embeds Q,E,D complete for class_1 evening, X, Y, Z, W sessions. Baseline thresholds: docs/baseline_thresholds.md (frozen ArcFace point fails 4-5/32 checks; state in paper).
+- Exploratory: pairs_v2 (downloads/results/pairs_v2/README.md): TAR@1e-3 A 16.5 [15.0,18.2], Q 5.7, E 8.2, D 16.0; per-camera strata fixed; intervals resample tracks (optimistic).
 
 ## Next
 
-1. When Z is embedded (check downloads/logs_emb/*/2025-07-11_afternoon and 2025-07-16_afternoon: 13 and 16 clips): analysis.track_cluster --class Z --emb_root downloads/logs_emb/E_adaface_ir101_webface12m --out downloads/labels_E --crops 0, then analysis.cluster_agree to downloads/results/cluster_agree_Z; analysis.pairs on the same pairs for each model.
-2. After X, Y and Z are all labelled and checked: run_confirmatory.py --write_locks docs/confirmatory_locks.sha1, commit, tag confirmatory-labels-locked, then run scripts/run_confirmatory.py, then the baselines. Never replay X/Y/Z against a gallery before both tags.
-3. The user annotates the 144-frame detection set (declared not independent) in hub tab 3.
-4. Update notes/response_letter_draft.md and notes/new_results_for_paper.md (private) with the final rule and the new baseline thresholds.
+1. User finishes merging (Z, Y, X, W). Main agent then checks per-session ID counts vs whole-class frames and the AdaFace hints, asks only about conflicts.
+2. Lock: run_confirmatory.py --write_locks docs/confirmatory_locks.sha1, commit, tag confirmatory-labels-locked (4 labels.csv). Never replay X/Y/Z/W before both tags.
+3. One command: .venv/bin/python scripts/make_paper_tables.py --run --emb Q=downloads/logs_emb/QCFace_ir100 --emb E=downloads/logs_emb/E_adaface_ir101_webface12m --emb D=downloads/logs_emb/D_arcface_r100_ms1mv3 (thresholds from downloads/results/baseline_calib_ungated). Adjudicated numbers (12.3) are manual.
+4. Fill notes/response_letter_draft.md and notes/new_results_for_paper.md (private) with the results; ethics (R2.7) and other author items listed there.
+5. Optional: detection annotation (hub tab 3); nice-to-haves in docs/backlog.md (2026-12-24 run).
+
+## Done (since last commit)
+
+- (committed in the overnight commit; see git log)
+
+## Unverified
+
+- Real-data UI of "Nhóm đề xuất" tags checked by JSON only (no screenshots: privacy); layout checked on synthetic data.

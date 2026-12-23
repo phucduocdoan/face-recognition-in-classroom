@@ -22,7 +22,7 @@ Plain statement, to be repeated in the paper. The rule, n_min 3, the vote and dr
 
 - The rule B4 with n_min 3, and the decision to drop the gate, were chosen after seeing the class_1 pilot (15/07 evening, 51 present students over the calibration clip and T07, T06, T02) and the class_1-gallery negatives: the class_1 gallery replayed against 12 other sessions (3,446,672 faces) in which no class_1 student should be confirmed. These 12 sessions include the X, Y and Z sessions of section 2 (10/07 morning and afternoon, 11/07 afternoon, 15/07 morning, 16/07 afternoon, 17/07 morning and afternoon), used there only as non-matching probes against the class_1 gallery. Negative results were seen as well: the gate made B2 worse (6 to 11 false attendances), and without the gate B4 n_min 3 falsely confirms ID 30 on 17/07 evening.
 - The normalised vote was chosen because of the cluster sizes seen on X, Y and Z before labelling (downloads/results/vote_floor/README.md, lane R2: gallery-size statistics only; 52 of 176 clusters that also occur in a test session have fewer than 160 vectors, an upper bound because clusters are not people). Its class_1 evidence (pilot, negatives, thinning study) was also seen before the decision.
-- No X, Y or Z result of a test session against an X, Y or Z gallery has been seen, and none is computed before both tags (section 15). The X/Y/Z labels do not exist yet. The labelling order is X, check, then Y and Z, with no result until all three are labelled and locked (section 5).
+- No X, Y or Z result of a test session against an X, Y or Z gallery has been seen, and none is computed before both tags (section 15). The X/Y/Z labels do not exist yet. The labelling order is X, check, then Y and Z, with no result until all three are labelled and locked (section 5; class W was added later, see D1).
 - Candidates with fewer than 25 vectors were not tested in the thinning study (it thinned one class_1 student at a time to 25, 50, 100 and 150 vectors). Nothing is known for them. They stay in the primary result and get their own row (section 12.4).
 
 What was seen (downloads/results/gallery_gate/README.md; false attendance = identities confirmed in the 12 negative sessions; ungated gallery -> gated gallery, same crops; plain vote):
@@ -50,6 +50,9 @@ Classes were found by track recurrence (good tracks, cosine > 0.55; 71-92% recur
 | X | 2025-07-10_morning | 2025-07-15_morning, 2025-07-17_morning |
 | Y | 2025-07-10_afternoon | 2025-07-17_afternoon |
 | Z | 2025-07-11_afternoon | 2025-07-16_afternoon |
+| W | 2025-07-11_morning | 2025-07-18_morning, 2025-07-25_morning |
+
+Class W was added by deviation D1, 2026-12-23 (section 15). For 18/07 and 25/07 morning, D1 replaces the "Extra sessions" rule below.
 
 Rules:
 
@@ -118,7 +121,7 @@ Procedure:
 5. Annotator: the user only. The annotator is not independent (one person, saw machine clusters, no second rater). The paper states this and that the labels are machine-suggested then human-reviewed (R1.10). The annotator reviews labels without ever seeing a recognizer decision, a gallery match or a replay output for X/Y/Z.
 6. Lock: when labelling is done, write the sha1 of the three labels.csv (with all other inputs) into docs/confirmatory_locks.sha1 with the runner (section 15, step 5), commit and tag `confirmatory-labels-locked`. No label edit afterwards. The first replay of any X/Y/Z log against any gallery happens after this tag.
 
-Order of labelling (user decision, 2026-12-16): class X first. The main agent checks the X labels (against the AdaFace hints of step 2, unsure share, consistency across sessions). Only then are Y and Z labelled. No result of any kind (no replay, no gallery match, no recognition number) is computed for any of the three classes until X, Y and Z are all labelled and locked (step 6).
+Order of labelling (user decision, 2026-12-16): class X first. The main agent checks the X labels (against the AdaFace hints of step 2, unsure share, consistency across sessions). Only then are Y and Z labelled. W is labelled with Y and Z, after the X check (D1). No result of any kind (no replay, no gallery match, no recognition number) is computed for any of the three classes until X, Y and Z are all labelled and locked (step 6).
 
 Coverage rule: only good tracks are clustered and labelled: >= 10 usable faces in the enroll session, >= 5 in a test session (user decision Q2, 2026-12-15). Other tracks stay unlabelled and are handled in section 8 (unresolved).
 
@@ -302,6 +305,25 @@ Commands (QCFace):
 5. Record the sha1 of every input the runner reads, with the runner itself (no hand-written sha1sum): `.venv/bin/python scripts/run_confirmatory.py --write_locks docs/confirmatory_locks.sha1` writes one "<sha1>  <path>" line for every .csv/.npy/.json of each session folder of X, Y and Z under downloads/logs, for downloads/logs/index.csv, docs/camera_overrides.csv and downloads/labels/<class>/labels.csv; it never overwrites a file. Baseline embedder files go in a second file, written when they exist and possibly after the first run: `.venv/bin/python scripts/run_confirmatory.py --emb_root downloads/logs_emb/<model> --write_locks docs/confirmatory_locks_baselines.sha1` (the .csv/.npy/.json of the same sessions under the embedder root). Commit the lock files. The gallery files are outputs and are not locked. Hashes are not biometric data and may be committed; the files stay under downloads/.
 6. Build galleries (section 9), run replay and statistics (sections 11, 13, 14) once, with the frozen code. The runner enforces the order (guards of section 11: both tags are ancestors of HEAD, tracked files committed, docs/confirmatory_locks.sha1 matches). Tag `confirmatory-results-v1`.
 7. Deviations: a bug found after the tag is fixed in a new commit, the full run is repeated, and both runs, the diff and the reason are listed in a "Deviations" section appended to this document and in the paper. No change motivated by a result is allowed. Anything not written here is exploratory and labelled so in the paper.
+
+### Deviations
+
+D1 (2026-12-23): class W is added to the confirmatory test.
+
+- What: class W = 2025-07-11_morning (enroll, gallery only) and 2025-07-18_morning and 2025-07-25_morning (tests). Wherever this document says X, Y and Z (sessions, labelling, locks, guards, baselines, tables), it now means X, Y, Z and W. W gets IDs W01.., and the lock file lists four labels.csv. The classes, sessions and labels of X, Y and Z do not change.
+- Why: a full session x session face recurrence matrix showed that these three sessions are one class (18/07 with 11/07 morning 0.89, 25/07 with 11/07 morning 0.89, 18/07 with 25/07 0.80 and 0.72 in the two directions; every other class at most 0.35). The user also checked the whole-class frames. There is no per-face check of class membership. The section 3 check could not find this class, because it compared sessions only with the enroll sessions of X, Y, Z and class_1.
+- When: after the tag confirmatory-protocol-v1, before any label lock, and before any replay of an X, Y, Z or W test session against an X, Y, Z or W gallery.
+- What had already been seen: 11/07 morning, 18/07 morning and 25/07 morning were three of the 12 class_1-gallery negative sessions of section 1a, which were seen when B4 with n_min 3 was chosen and when the gate was dropped. The 12 were: 16/06 afternoon, 10/07 morning and afternoon, 11/07 morning and afternoon, 15/07 morning, 16/07 morning and afternoon, 17/07 morning and afternoon, 18/07 morning, 25/07 morning. Class_1 identities confirmed in the three W sessions, ungated class_1 gallery, plain vote (downloads/results/gallery_gate/gate_neg_by_session_src07m.csv), in the order 11/07, 18/07, 25/07: B0 7, 5, 6; B1 2, 2, 5; B2 1 (ID 34), 1 (ID 20), 0; B4 n_min 3 1 (ID 34), 0, 0; FAD hits 3 4, 1, 2. The user says ID 34 really is there on 11/07 morning. These are results against the class_1 gallery only. No result against a W gallery exists.
+- Unchanged: the rules, thresholds, vote, gallery construction and cleaning, labelling procedure, endpoints and statistics. W is reported per session and in the pooled numbers like the other classes, and the paper states that it was added after the freeze.
+- W data: 27 clips in the enroll session (6 cameras), 4 clips on 18/07 (4 cameras), 8 clips on 25/07 (6 cameras). Every test camera is also in the enroll session. No roll-call clips. index.csv has 32 rows for the 27 clips of 11/07 morning because four clip names have two or three files each. Each has one log, made from the file named in its .json.
+
+D2 (2026-12-24): the labelling procedure differs from section 5.
+
+- What: the tracks are clustered with ArcFace and cut as in section 5. The user reviewed class X clusters one by one at first (yes/no per session row, split, new person). For the remaining X clusters and all of Y, Z and W, the machine gave every cluster (Y, Z, W: every cluster x session part) its own new ID (tools/review_hub/auto_label.py). The user then merges IDs into persons on the review hub: pairs and groups ("Gộp người"), and proposed groups ("Nhóm đề xuất") from constrained average-linkage clustering of the mean embedding of each ID, with a threshold the user chooses in the page. Two IDs that co-occur in one clip (>= 3 shared frames) are never proposed. Proposed groups are ordered and tagged by the cosine inside the group and by the AdaFace hints; the tag changes no label. The AdaFace agreement hints (downloads/results/cluster_agree_<class>/) are shown or used for the review. The machine never merges IDs by itself (user decision, 2026-12-24). Clusters with fewer than 3 tracks are not asked and stay unlabelled (count reported per class). The user confirmed that the X clusters looked pure within a session.
+- Also: the label-free pair benchmark (analysis/pairs.py, downloads/results/pairs and pairs_v2) was run on X, Y and Z sessions after the tag confirmatory-protocol-v1. It uses genuine and impostor pairs built from tracks, with no gallery, no identity labels and no attendance decision. It is exploratory, it is not one of the dry runs listed in section 15, and it is declared here.
+- Why: the review of one cluster at a time was too slow, and clusters mixed people across sessions. One ID per session part followed by merging avoids mixing across sessions.
+- When: after the tag confirmatory-protocol-v1, before any label lock, and before any replay of an X, Y, Z or W test session.
+- Consequence: an enrolled student whose IDs are not merged across sessions is scored as a different person. The paper reports the number of IDs per session next to the number of persons estimated from whole-class frames.
 
 ## 16. What is exploratory
 

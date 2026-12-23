@@ -92,7 +92,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument('--logs', default='downloads/logs')
     ap.add_argument('--sessions', nargs='+', required=True, help='sessions to assign')
-    ap.add_argument('--classes', nargs='+', default=['X', 'Y', 'Z', 'class_1'])
+    ap.add_argument('--classes', nargs='+', default=['X', 'Y', 'Z', 'W', 'class_1'])
     ap.add_argument('--enroll', nargs='*', default=[], metavar='CLASS=SESSION',
                     help='override the enroll session of a class')
     ap.add_argument('--min_cos', type=float, default=0.55)
