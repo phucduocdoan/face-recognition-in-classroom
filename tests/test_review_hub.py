@@ -1138,3 +1138,126 @@ def test_write_track_emb_empty_class(tmp_path):
     with np.load(d / 'track_emb.npz', allow_pickle=False) as z:
         assert z['emb'].shape[0] == 0 and len(z['track_id']) == 0
     assert sorted(p.name for p in d.iterdir()) == ['clusters.csv', 'track_emb.npz']  # no temp file left
+
+
+# ---- "Ghép buổi": link a test-session ID to an enrolment ID ----
+E, T1, T2 = '2025-07-10_morning', '2025-07-15_morning', '2025-07-17_morning'
+
+
+def link_class(tmp_path):
+    """Class X: X01, X02 enrolled; test IDs X03 (top-1 X01, .9), X04 (top-1 X02, .7; 2 tracks in T2), X05 (T1, clashes
+    with X01's own T1 track: X01 is enrolled and also seen there)."""
+    d = tmp_path / 'labels'
+    (d / 'X' / 'crops').mkdir(parents=True)
+    vec = lambda a, b=0, c=0: np.array([a, b, c, max(0, 1 - a * a - b * b - c * c) ** .5], np.float32)
+    tracks = [(E, 1, 'X01', vec(1)), (T1, 9, 'X01', vec(1)), (E, 2, 'X02', vec(0, 1)), (T1, 3, 'X03', vec(.9, .1)),
+              (T2, 4, 'X04', vec(.3, .7)), (T2, 5, 'X04', vec(.3, .7)), (T1, 6, 'X05', vec(.95, .2))]
+    head = 'log_dir,camera,track_id,n_faces,width,cluster\n'
+    (d / 'X' / 'clusters.csv').write_text(head + ''.join(f'{s},CAM_1,{t},20,50.0,c{t:03d}\n' for s, t, _, _ in tracks))
+    (d / 'X' / 'labels.csv').write_text('log_dir,camera,track_id,cluster,identity,status\n' +
+                                        ''.join(f'{s},CAM_1,{t},s{t:03d},{i},\n' for s, t, i, _ in tracks))
+    for s, t, _, _ in tracks:
+        (d / 'X' / 'crops' / f'{s}__CAM_1__{t}__0.jpg').write_bytes(b'x')
+    np.savez(d / 'X' / 'track_emb.npz', log_dir=[s for s, *_ in tracks], camera=['CAM_1'] * len(tracks),
+             track_id=[t for _, t, _, _ in tracks], emb=np.stack([v for *_, v in tracks]))
+    logs = tmp_path / 'logs'
+    (logs / T1).mkdir(parents=True)
+    (logs / T1 / 'CAM_1.csv').write_text('camera,frame,time_sec,track_id,x1\n' +
+                                         ''.join(f'CAM_1,{f},0.2,{t},0\n' for t in (6, 9) for f in range(1, 11)))
+    return d, logs
+
+
+def _ids(d):
+    return {int(t['track_id']): t['identity'] for t in hub.OLD.load_state(d, 'X')}
+
+
+def test_link_order_clash_and_counts(tmp_path):
+    d, logs = link_class(tmp_path)
+    c = hub.link_candidates(d, 'X', logs=logs)
+    assert sorted(c) == ['X03', 'X04', 'X05']
+    assert [i for _, i in c['X05']['cands']] == ['X02']  # X01 shares frames with X05
+    assert [i for _, i in hub.link_candidates(d, 'X')['X05']['cands']] == ['X01', 'X02']  # without logs: no clash
+    v = hub.link_view(d, 'X', logs)
+    assert v['question']['test']['id'] == 'X03' and [p['id'] for p in v['question']['cands']] == ['X01', 'X02']
+    assert (v['answered'], v['total'], v['remaining']) == (0, 3, {T1: 2, T2: 1})
+    assert v['question']['ai'] is None and not (d / 'X' / 'link_answers.csv').exists()
+
+
+def test_link_merge_and_undo(tmp_path):
+    d, logs = link_class(tmp_path)
+    before = (d / 'X' / 'labels.csv').read_bytes()
+    for bad in (('X03', 'link', 'X04'), ('X05', 'link', 'X01'), ('X01', 'none', None), ('X03', 'yes', None)):
+        with pytest.raises(ValueError):
+            hub.link_answer(d, 'X', *bad, logs=logs)
+    assert (d / 'X' / 'labels.csv').read_bytes() == before and not (d / 'X' / 'hub_undo.json').exists()
+    hub.link_answer(d, 'X', 'X03', 'link', 'X01', logs=logs)
+    assert _ids(d)[3] == 'X01' and hub.load_link_answers(d, 'X')['X03']['cand_id'] == 'X01'
+    v = hub.link_view(d, 'X', logs)
+    assert (v['answered'], v['total'], v['remaining']) == (1, 3, {T1: 1, T2: 1})
+    assert hub.act(d, 'X', 'new', 's004')['identity'] == 'X06'
+    hub.back(d, 'X')
+    with pytest.raises(ValueError, match='Ghép buổi'):
+        hub.back(d, 'X', ['proposal'])
+    assert hub.back(d, 'X', ['link']) is not None
+    assert _ids(d)[3] == 'X03' and hub.load_link_answers(d, 'X') == {}
+    assert hub.link_view(d, 'X', logs)['question']['test']['id'] == 'X03'
+
+
+def test_link_answers_persist_and_are_skipped(tmp_path):
+    d, logs = link_class(tmp_path)
+    first = lambda: (hub.link_view(d, 'X', logs)['question'] or {}).get('test', {}).get('id')
+    hub.link_answer(d, 'X', 'X03', 'later', logs=logs)
+    assert first() != 'X03' and hub.link_view(d, 'X', logs)['answered'] == 0
+    a, b = first(), None
+    hub.link_answer(d, 'X', a, 'none', logs=logs)
+    b = first()
+    hub.link_answer(d, 'X', b, 'unsure', logs=logs)
+    assert first() == 'X03'  # "later" comes back after the others
+    assert (d / 'X' / 'link_answers.csv').read_text().splitlines()[0] == 'test_id,answer,cand_id,ts'
+    with pytest.raises(ValueError):
+        hub.link_answer(d, 'X', a, 'unsure', logs=logs)
+    hub.link_answer(d, 'X', 'X03', 'none', logs=logs)
+    v = hub.link_view(d, 'X', logs)
+    assert v['question'] is None and (v['answered'], v['total']) == (3, 3)
+    hub.back(d, 'X', ['link_none'])  # back to the "later" row
+    assert hub.load_link_answers(d, 'X')['X03']['answer'] == 'later' and first() == 'X03'
+
+
+def test_link_ai_hint(tmp_path):
+    d, logs = link_class(tmp_path)
+    (d / 'X' / 'ai_trial').mkdir()
+    p = d / 'X' / 'ai_trial' / 'link_suggestions.csv'
+    p.write_text('test_id,ai_choice,confidence,reason\nX03,X02,high,"hair, glasses"\n')
+    before = (d / 'X' / 'labels.csv').read_bytes()
+    ai = hub.link_view(d, 'X', logs)['question']['ai']
+    assert (ai['choice'], ai['row'], ai['confidence'], ai['reason']) == ('X02', 2, 'high', 'hair, glasses')
+    assert (d / 'X' / 'labels.csv').read_bytes() == before and not (d / 'X' / 'link_answers.csv').exists()
+    for choice, row in (('NONE', None), ('unsure', None), ('X99', None)):
+        p.write_text(f'test_id,ai_choice,confidence,reason\nX03,{choice},low,\n')
+        ai = hub.link_view(d, 'X', logs)['question']['ai']
+        assert ai['row'] is row and ai['choice'].upper() == choice.upper()
+    p.write_text('test_id,ai_choice\nX04,X02\n')
+    assert hub.link_view(d, 'X', logs)['question']['ai'] is None
+
+
+def test_link_cli_and_http(tmp_path, capsys):
+    d, logs = link_class(tmp_path)
+    spec = importlib.util.spec_from_file_location('link_cli', ROOT / 'analysis/link_candidates.py')
+    cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli)
+    cli.main(['--cls', 'X', '--data', str(d), '--logs', str(logs)])
+    lines = (d / 'X' / 'link_candidates.csv').read_text().splitlines()
+    assert lines[0] == 'test_id,test_session,rank,cand_id,cos' and lines[1].startswith(f'X03,{T1},1,X01,')
+    assert len(lines) == 1 + 2 + 2 + 1
+    srv = ThreadingHTTPServer(('127.0.0.1', 0), hub.make_handler(tmp_path))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f'http://127.0.0.1:{srv.server_address[1]}/api/label/'
+    post = lambda path, obj: json.load(urllib.request.urlopen(urllib.request.Request(
+        base + path, json.dumps(obj).encode(), {'Content-Type': 'application/json'})))
+    try:
+        assert json.load(urllib.request.urlopen(base + 'link?cls=X'))['question']['test']['id'] == 'X03'
+        assert post('link', {'cls': 'X', 'test_id': 'X03', 'answer': 'link', 'cand_id': 'X01'})['ok']
+        assert post('back', {'cls': 'X', 'expect': ['link']})['action'] == 'link'
+    finally:
+        srv.shutdown()
+        srv.server_close()

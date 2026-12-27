@@ -33,3 +33,7 @@ Newest first within each area. One line each: the decision, why, date.
 - 17/07 evening is a different class from 15/07 evening; label it with anonymous IDs if used. (2026-12-14)
 - `_diem_danh` clips are roll calls; ignore them for now. (2026-12-14)
 - Only 15/07 evening has face labels (downloads/drive_videos_2/extracted, 17 IDs, 110,492 crops). (2026-12-14)
+
+## Data access
+
+- AI face viewing for labelling trial: user said on 2026-12-25 that the school has given permission. Sonnet sub-agents may view face crops of class X to suggest merges. Suggestions go to downloads/labels/X/ai_trial/ only, never into labels.csv; the user approves every merge, and any use is disclosed in the paper. (2026-12-25)

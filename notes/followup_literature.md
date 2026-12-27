@@ -82,3 +82,11 @@ Longitudinal drift is **not** a viable angle with this data: the recordings span
 - Consent and ethics: check that the existing permission covers a second study.
 
 **Second choice:** a cost/error curve for enrollment from video (human questions asked vs gallery label errors vs attendance errors). Cheaper to run, weaker novelty; check whether the hub answer files give enough to reconstruct effort. Better used as one section of the first paper.
+
+## Novelty plan (discussed 2026-12-27, waiting on the advisor)
+
+- The advisor said the current contribution (a controlled real-world evaluation built from existing components) fits Q3, not Q1. Raising the rank needs a method contribution.
+- Candidate: risk-controlled attendance. Choose the acceptance threshold with conformal risk control or Learn-then-Test, so that false attendance (accepting a non-enrolled or wrong person) is at most alpha with a finite-sample guarantee, per class or per camera. No classroom-attendance work found (see above). Data needed already exists (embeddings, other-class negatives, several sessions), with no new labels.
+- Timing advantage: labels are not locked and X/Y/Z/W are not replayed, so the method can be pre-declared in the protocol (deviation D3) before any test result is seen. It must be declared before the confirmatory-labels-locked tag.
+- Options: (a) add it to the IJIES revision; (b) recommended: submit the IJIES revision on time, then write a second paper with risk control as the main method for a Q1/Q2 venue (e.g. ESWA, PRL, IEEE TIFS). Pre-declare in either case.
+- Open questions for the advisor: the IJIES deadline, and (a) or (b).

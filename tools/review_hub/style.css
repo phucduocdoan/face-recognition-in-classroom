@@ -122,7 +122,11 @@ kbd{background:rgba(255,255,255,.25);border-radius:3px;padding:0 5px;margin-left
 .tiny{margin-top:3px;border:0;border-radius:4px;background:#c77a12;color:#fff;font-size:12px;padding:3px 6px;cursor:pointer}
 
 /* merge review */
-#lmerge,#lprop{padding-bottom:20px;min-width:0}
+#lmerge,#lprop,#llink{padding-bottom:20px;min-width:0}
+#llink .mcol{margin:6px 0}
+.ktest{border:3px solid #243447}
+.kcand{border:3px solid transparent}.kcand.ai{border-color:#c77a12;background:#fff4e0}
+#kai{color:#8a5300}
 #mbar{width:300px;height:16px;background:#d5d9e0;border-radius:8px;overflow:hidden}
 #mfill{height:100%;background:#3a9d52}
 #mprog{font-size:17px}
@@ -135,7 +139,7 @@ kbd{background:rgba(255,255,255,.25);border-radius:3px;padding:0 5px;margin-left
 .mtop{position:sticky;top:54px;z-index:8;background:#f4f5f7;margin:0;padding:6px 0;border-bottom:1px solid #d5d9e0}
 .mturn{font-weight:700;color:#243447;background:#dfe6ee;border-radius:10px;padding:2px 10px}
 .mthr select{font-size:16px;padding:2px 4px}
-#paneL:has(#lmerge:not([hidden])),#paneL:has(#lprop:not([hidden])){max-width:1800px;padding-bottom:120px}
+#paneL:has(#lmerge:not([hidden])),#paneL:has(#lprop:not([hidden])),#paneL:has(#llink:not([hidden])){max-width:1800px;padding-bottom:120px}
 #psum{margin:8px 0;font-size:15px}
 #ptags{display:flex;gap:6px;flex-wrap:wrap}
 .gtag{border-radius:10px;padding:1px 10px;font-size:14px;font-weight:600;color:#fff;white-space:nowrap}

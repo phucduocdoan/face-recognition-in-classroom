@@ -65,11 +65,11 @@ function sesInfo(ld){const m=/^(\d{4})-(\d{2})-(\d{2})(?:_(.*))?$/.exec(ld);
 const tkey=t=>t.log_dir+'|'+t.camera+'|'+t.track_id;
 /* one undo stack per class on the server: each view names the kinds of step it may undo */
 const UNDO={flow:['new','same','split','notstudent','skip','unlabel'],done:['person_unlabel','person_merge','person_unsure'],
-  merge:['group','pair_yes','pair_no','pair_unsure'],prop:['proposal']};
+  merge:['group','pair_yes','pair_no','pair_unsure'],prop:['proposal'],link:['link','link_none','link_unsure','link_later']};
 const sendBack=(view,cls)=>send('/api/label/back','POST',{cls,expect:UNDO[view]});
 async function loadLabel(cluster,nav){
   const cl=await api('/api/label/classes');const s=$('#cls');
-  if(!s.options.length){cl.forEach(c=>s.append(el('option',{value:c},c)));s.onchange=()=>{SKIP=[];MSKIP=[];PSKIP=[];PUNDO=0;HIST=[];FWD=[];CUR=null;AID=null;AUTO=null;loadLabel().then(refreshSub)}}
+  if(!s.options.length){cl.forEach(c=>s.append(el('option',{value:c},c)));s.onchange=()=>{SKIP=[];MSKIP=[];PSKIP=[];PUNDO=0;KUNDO=0;KQ=null;HIST=[];FWD=[];CUR=null;AID=null;AUTO=null;loadLabel().then(refreshSub)}}
   if(!cl.length){$('#lbody').innerHTML='';$('#lbody').append(el('div',{class:'empty'},'Chưa có lớp nào để gán nhãn.'));return}
   V=await api('/api/label/next?cls='+s.value+(cluster?'&cluster='+cluster:'')+(SKIP.length?'&skip='+SKIP.join(','):''));
   const nid=V.cluster?V.cluster.id:null;
@@ -285,11 +285,11 @@ function press(a){
 /* "Đã gán": review what was labelled. List of IDs and of unsure / not-student clusters; one ID shows its tracks, one
    row per session, with: remove a track / a whole session from the ID (back to unlabelled, asked again), merge into
    another ID (picker), mark unsure. Every change is one undo step (Z). */
-function sub(n){SUB=n;$('#lflow').hidden=n!=='flow';$('#lassigned').hidden=n!=='done';$('#lmerge').hidden=n!=='merge';$('#lprop').hidden=n!=='prop';
-  const full=n==='merge'||n==='prop';$('#prog').hidden=$('#progtxt').hidden=full;if(full)$('#lhelp').open=false;
-  for(const[k,id]of[['flow','#subFlow'],['done','#subDone'],['merge','#subMerge'],['prop','#subProp']])$(id).classList.toggle('on',n===k);
-  if(n==='done')showAssigned(AID);else if(n==='merge')showMerge();else if(n==='prop')showProp();else loadLabel(CUR||undefined)}
-const refreshSub=()=>{if(SUB==='done')showAssigned(AID);else if(SUB==='merge')showMerge();else if(SUB==='prop')showProp()};
+function sub(n){SUB=n;$('#lflow').hidden=n!=='flow';$('#lassigned').hidden=n!=='done';$('#lmerge').hidden=n!=='merge';$('#lprop').hidden=n!=='prop';$('#llink').hidden=n!=='link';
+  const full=n==='merge'||n==='prop'||n==='link';$('#prog').hidden=$('#progtxt').hidden=full;if(full)$('#lhelp').open=false;
+  for(const[k,id]of[['flow','#subFlow'],['done','#subDone'],['merge','#subMerge'],['prop','#subProp'],['link','#subLink']])$(id).classList.toggle('on',n===k);
+  if(n==='done')showAssigned(AID);else if(n==='merge')showMerge();else if(n==='prop')showProp();else if(n==='link')showLink();else loadLabel(CUR||undefined)}
+const refreshSub=()=>{if(SUB==='done')showAssigned(AID);else if(SUB==='merge')showMerge();else if(SUB==='prop')showProp();else if(SUB==='link')showLink()};
 const sesList=l=>l.map(sesInfo).sort((a,b)=>a.key<b.key?-1:1).map(x=>x.label).join(', ');
 async function showAssigned(id){
   const cls=$('#cls').value,box=$('#lassigned');if(!cls)return;
@@ -529,6 +529,57 @@ async function propUndo(){
     flash(r.cluster?'Đã hoàn tác cả nhóm':'Không còn gì để hoàn tác',!r.cluster);await showProp()}
   catch(e){flash('LỖI: '+e.message,true)}finally{PBUSY=false}
 }
+/* "Ghép buổi": one ID that is not in the enrolment (first) session per step: is it one of the 5 closest enrolment IDs?
+   1-5 = yes, that one (renames the ID), N = none, U = unsure, L = later (asked again after the others), Z = undo.
+   The AI hint only highlights a row; nothing is answered by itself. */
+let KQ=null,KUNDO=0,KBUSY=false;
+async function showLink(){
+  const cls=$('#cls').value;if(!cls)return;
+  try{KQ=await api('/api/label/link?cls='+cls);renderLink()}
+  catch(e){KQ=null;$('#llink').innerHTML='';flash('LỖI: '+e.message,true)}
+}
+function renderLink(){
+  const box=$('#llink'),K=KQ,Q=K.question;box.innerHTML='';
+  const bar=el('div',{class:'bar mtop'},el('b',{id:'kprog'},'Đã trả lời '+K.answered+' / '+K.total));
+  for(const[s,n]of Object.entries(K.remaining))bar.append(el('span',{class:'mturn'},sesInfo(s).label+': còn '+n+' mã'));
+  box.append(bar);
+  const btns=el('div',{class:'btns',id:'kbtns'});
+  const B=(cls,txt,k,fn,off)=>{const b=el('button',{class:cls},txt+' ',el('kbd',{},k));b.disabled=!!off;b.onclick=()=>{b.blur();fn()};btns.append(b)};
+  if(!Q)box.append(el('div',{class:'empty'},'Xong: không còn mã nào cần hỏi.'));
+  else{
+    const ai=Q.ai,aiTxt=ai?'AI: '+(ai.row?ai.row:ai.choice==='NONE'?'none':ai.choice==='UNSURE'?'unsure':ai.choice+' (ngoài danh sách)')+(ai.confidence?' ('+ai.confidence+')':''):'';
+    box.append(el('div',{class:'ask'},el('div',{class:'q'},Q.test.id+' là người nào ở buổi đầu?'),
+      el('div',{class:'sub'},'Phím 1-'+(Q.cands.length||5)+' chọn hàng, N không có ai, U không chắc, L để sau. Bấm ảnh để phóng to.'+(Q.later?' (Câu đã để sau.)':'')),
+      ai?el('b',{id:'kai',title:ai.reason},aiTxt):''));
+    box.append(mSessions(Q.test.sessions,el('div',{class:'mcol ktest'},el('div',{class:'mhd'},el('b',{class:'pid'},Q.test.id),el('small',{},Q.test.tracks+' lượt')))));
+    if(!Q.cands.length)box.append(el('div',{class:'empty'},'Không có ứng viên nào ở buổi đầu.'));
+    Q.cands.forEach((c,n)=>{
+      const card=el('div',{class:'mcol kcand'+(ai&&ai.row===n+1?' ai':'')},el('div',{class:'mhd'},el('kbd',{class:'num'},String(n+1)),el('b',{class:'pid'},c.id),
+        el('span',{class:'sw '+simWord(c.cosine)[1]},c.cosine.toFixed(2)),el('small',{},c.tracks+' lượt'),c.said_no?el('b',{class:'clashmark'},'đã trả lời: khác người'):''));
+      mSessions(c.sessions,card);
+      const go=el('button',{class:'pickbtn'},'Đúng, là '+c.id+' ',el('kbd',{},String(n+1)));go.onclick=()=>{go.blur();linkPost('link',c.id)};
+      card.append(go);box.append(card)});
+    B('no','Không có ai','N',()=>linkPost('none'));B('unsure','Không chắc','U',()=>linkPost('unsure'));B('gray','Để sau','L',()=>linkPost('later'));
+  }
+  B('ghost','Hoàn tác','Z',linkUndo,!KUNDO);
+  box.append(btns);
+}
+async function linkPost(answer,cand){
+  if(!KQ||!KQ.question||KBUSY||SUB!=='link')return;KBUSY=true;
+  const id=KQ.question.test.id;
+  try{await send('/api/label/link','POST',{cls:$('#cls').value,test_id:id,answer,cand_id:cand});KUNDO++;
+    flash((answer==='link'?'Đã ghép '+id+' vào '+cand:'Đã ghi '+id+': '+{none:'không có ai',unsure:'không chắc',later:'để sau'}[answer])+' (Z để hoàn tác)');
+    scrollTo(0,0);await showLink()}
+  catch(e){flash('LỖI, chưa lưu: '+e.message,true)}finally{KBUSY=false}
+}
+async function linkUndo(){
+  if(!KUNDO||KBUSY){flash('Chỉ hoàn tác được các bước đã làm trong lần mở trang này',true);return}
+  KBUSY=true;
+  try{const r=await sendBack('link',$('#cls').value);KUNDO--;
+    flash(r.cluster?'Đã hoàn tác':'Không còn gì để hoàn tác',!r.cluster);await showLink()}
+  catch(e){flash('LỖI: '+e.message,true)}finally{KBUSY=false}
+}
+$('#subLink').onclick=()=>sub('link');
 $('#subProp').onclick=()=>sub('prop');
 $('#subFlow').onclick=()=>sub('flow');$('#subDone').onclick=()=>sub('done');$('#subMerge').onclick=()=>sub('merge');
 $('#navprev').onclick=prevCluster;$('#navnext').onclick=nextCluster;
@@ -540,6 +591,10 @@ document.addEventListener('keydown',e=>{
   if(SUB==='prop'){
     const g=/^[1-9]$/.test(k)?()=>{const c=PQ&&PQ.group&&PQ.group.members[+k-1];if(c)pToggle(c.id)}
       :e.key==='Enter'?()=>propConfirm():k==='n'?()=>propConfirm(true):k==='l'?propLater:(k==='z'||k==='backspace')?propUndo:null;
+    if(g){e.preventDefault();if(!e.repeat)g()}return}
+  if(SUB==='link'){
+    const g=/^[1-5]$/.test(k)?()=>{const c=KQ&&KQ.question&&KQ.question.cands[+k-1];if(c)linkPost('link',c.id)}
+      :k==='n'?()=>linkPost('none'):k==='u'?()=>linkPost('unsure'):k==='l'?()=>linkPost('later'):(k==='z'||k==='backspace')?linkUndo:null;
     if(g){e.preventDefault();if(!e.repeat)g()}return}
   if(SUB==='merge'){
     const g=/^[1-9]$/.test(k)?()=>{const c=MQ&&MQ.group&&MQ.group.cands[+k-1];if(c)mToggle(c.id)}

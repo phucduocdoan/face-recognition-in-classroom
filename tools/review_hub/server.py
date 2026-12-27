@@ -11,6 +11,9 @@ Tab 2 also has a merge review ("Gộp người": one anchor ID with all its cand
   answers in labels/<class>/merge_answers.csv; the older one-pair API /api/label/merge still works) and a review view ("Đã gán": assigned IDs, unsure / not-student clusters; unlabel, merge, unsure with undo).
 Tab 2 "Nhóm đề xuất" (/api/label/propose): groups of IDs that are probably one person (analysis/propose_persons.py),
   one group per step, confirmed / refused as one undo step; same merge_answers.csv.
+Tab 2 "Ghép buổi" (/api/label/link): one question per ID absent from the class's first session, "which of the 5
+  closest first-session IDs is this, or none?"; answers in labels/<class>/link_answers.csv, optional hint from
+  labels/<class>/ai_trial/link_suggestions.csv.
 Suggestions in tab 2: if downloads/labels/<class>/track_emb.npz exists (analysis.track_cluster --emb_only), the
   cluster view lists the 3 already-labelled IDs closest by cosine (numpy is imported only for this; no npz = no suggestions).
 Tab 4 ("Lớp học"): are these sessions the same class? Frames from tools/class_overview.py (preview/classes/ only,
@@ -94,6 +97,16 @@ def _load_annotate():
 
 
 ANN = _load_annotate()  # frame_ids, clean_label, ANNOTATOR_RE: same label files as tools/annotate (read by analysis/det_eval.py)
+
+
+def _class_dates(cls):
+    """Sessions of a class, earliest first (analysis/track_cluster.CLASSES; imports cv2/pandas, so only when asked)."""
+    spec = importlib.util.spec_from_file_location("track_cluster", ROOT / "analysis/track_cluster.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    if cls not in m.CLASSES:
+        raise ValueError(f"class {cls} has no sessions in analysis/track_cluster.CLASSES")
+    return sorted(m.CLASSES[cls])
 
 
 def _load_propose():
@@ -300,7 +313,8 @@ def next_identity(st, cls):
 
 def retired_ids(data, cls):
     """IDs named in merge_answers.csv, as next_identity rows: a merged-away number is never given out again."""
-    return [{"identity": r[k]} for r in load_merge_answers(data, cls).values() for k in ("id_a", "id_b")]
+    return ([{"identity": r[k]} for r in load_merge_answers(data, cls).values() for k in ("id_a", "id_b")]
+            + [{"identity": r[k]} for r in load_link_answers(data, cls).values() for k in ("test_id", "cand_id")])
 
 
 def clusters_of(st):
@@ -524,11 +538,12 @@ def _undo_path(data, cls):
     return Path(data) / cls / "hub_undo.json"
 
 
-def _push_undo(data, cls, action, cluster, old, prev=None):
+def _push_undo(data, cls, action, cluster, old, prev=None, link_prev=None):
     """prev = what _record_answers returned, when the step also wrote merge answers: undo puts those rows back."""
     p = _undo_path(data, cls)
     stack = json.loads(p.read_text()) if p.exists() else []
-    stack.append({"action": action, "cluster": cluster, "old": old, **({"prev": prev} if prev is not None else {})})
+    stack.append({"action": action, "cluster": cluster, "old": old, **({"prev": prev} if prev is not None else {}),
+                  **({"link_prev": link_prev} if link_prev is not None else {})})
     _atomic_write(p, json.dumps(stack[-200:]))
 
 
@@ -649,7 +664,8 @@ def back(data, cls, expect=None):
 # action kind -> the view it was made in, for the refusal message
 VIEW_OF = {**dict.fromkeys(("new", "same", "split", "notstudent", "skip", "unlabel"), "Hỏi có/không"),
            **dict.fromkeys(("person_unlabel", "person_merge", "person_unsure"), "Đã gán"),
-           **dict.fromkeys(("group", "pair_yes", "pair_no", "pair_unsure"), "Gộp người"), "proposal": "Nhóm đề xuất"}
+           **dict.fromkeys(("group", "pair_yes", "pair_no", "pair_unsure"), "Gộp người"), "proposal": "Nhóm đề xuất",
+           **dict.fromkeys(("link", "link_none", "link_unsure", "link_later"), "Ghép buổi")}
 
 
 def _back(data, cls, expect=None):
@@ -676,6 +692,8 @@ def _back(data, cls, expect=None):
                 t["cluster"], t["identity"], t["status"] = o["cluster"], o["identity"], o["status"]
         _save(data, cls, st)
         _atomic_write(p, json.dumps(stack))
+        if "link_prev" in e:
+            _restore_link(data, cls, *e["link_prev"])
         if "prev" in e:
             _restore_answers(data, cls, e["prev"])
         else:  # steps written before "prev" was kept
@@ -746,7 +764,7 @@ def _restore_answers(data, cls, prev):  # caller holds the lock
 def _all_or_nothing(data, cls):
     """A multi-step operation under the class lock: on any error labels, answers and the undo stack are put back."""
     with locked(data, cls):
-        files = [Path(data) / cls / n for n in ("labels.csv", "merge_answers.csv", "hub_undo.json")]
+        files = [Path(data) / cls / n for n in ("labels.csv", "merge_answers.csv", "link_answers.csv", "hub_undo.json")]
         read = lambda p: p.read_bytes() if p.exists() else None
         before = [read(p) for p in files]
         try:
@@ -1218,6 +1236,132 @@ def _propose_answer(data, cls, members, same, mode, logs):
             "no": sum(i[2] == "no" for i in items)}
 
 
+# ---------- cross-session linking ("Ghép buổi") ----------
+# Test ID = an ID with no track in the class's earliest session (enrolment), enrolment ID = one with a track there.
+LINK_COLS = ("test_id", "answer", "cand_id", "ts")
+LINK_ANSWERS = ("link", "none", "unsure", "later")
+LINK_TOP = 5
+
+
+def load_link_answers(data, cls):
+    """{test_id: row} of link_answers.csv, in file order (a re-answered "later" moves to the end)."""
+    return {r["test_id"]: r for r in OLD.read_csv(Path(data) / cls / "link_answers.csv")}
+
+
+def _write_link_answers(data, cls, rows):
+    buf = io.StringIO()
+    w = csv.DictWriter(buf, LINK_COLS, lineterminator="\n")
+    w.writeheader()
+    w.writerows([{k: r[k] for k in LINK_COLS} for r in rows.values()])
+    _atomic_write(Path(data) / cls / "link_answers.csv", buf.getvalue())
+
+
+def _restore_link(data, cls, test_id, row):  # caller holds the lock
+    rows = load_link_answers(data, cls)
+    rows.pop(test_id, None)
+    if row is not None:
+        rows[test_id] = row
+    _write_link_answers(data, cls, rows)
+
+
+def link_candidates(data, cls, st=None, logs=None, enrol=None):
+    """{test_id: {"sessions": [log_dir], "cands": [(cosine, enrolment id)]}} for every test ID in labels.csv
+    (answered or not): the LINK_TOP enrolment IDs by cosine of the ID mean embeddings, without those in the same clip
+    at the same time (_clash). cands is empty when the test ID has no embedding. Also used by
+    analysis/link_candidates.py. Nothing is written."""
+    st = _state(data, cls) if st is None else st
+    enrol = enrol or _class_dates(cls)[0]
+    tr = {}
+    for t in st:
+        if t["identity"]:
+            tr.setdefault(t["identity"], []).append(t)
+    means = _unit_means(data, cls, st)
+    base = [i for i, ts in tr.items() if any(t["log_dir"] == enrol for t in ts)]
+    out = {}
+    for i in sorted(set(tr) - set(base)):
+        cands = []
+        if i in means:
+            for cos, c in sorted(((float(means[i] @ means[c]), c) for c in base if c in means), key=lambda x: (-x[0], x[1])):
+                if not _clash(logs, tr[i], tr[c]):
+                    cands.append((cos, c))
+                    if len(cands) == LINK_TOP:
+                        break
+        out[i] = {"sessions": sorted({t["log_dir"] for t in tr[i]}), "cands": cands}
+    return out
+
+
+def _link_queue(data, cls, st, logs):
+    """(candidates, answers, answered test ids, open test ids in asking order): never answered first by top-1 cosine
+    (none last), then the "later" ones, oldest first. A "link" row counts only while its test ID is gone."""
+    cands = link_candidates(data, cls, st, logs)
+    rows = load_link_answers(data, cls)
+    done = {i for i, r in rows.items() if r["answer"] in ("none", "unsure") or (r["answer"] == "link" and i not in cands)}
+    later = [i for i, r in rows.items() if r["answer"] == "later" and i in cands]
+    new = sorted((i for i in cands if i not in done and i not in later),
+                 key=lambda i: (not cands[i]["cands"], -(cands[i]["cands"] or [(0,)])[0][0], i))
+    return cands, rows, done, new + later
+
+
+def _ai_hint(data, cls, test_id, cand_ids):
+    """The suggestion of ai_trial/link_suggestions.csv for one test ID, or None. "row" = 1-based candidate row."""
+    for r in OLD.read_csv(Path(data) / cls / "ai_trial" / "link_suggestions.csv"):
+        if (r.get("test_id") or "").strip() == test_id:
+            choice = (r.get("ai_choice") or "").strip()
+            if not choice:
+                return None
+            if choice.upper() in ("NONE", "UNSURE"):
+                choice = choice.upper()
+            return {"choice": choice, "row": cand_ids.index(choice) + 1 if choice in cand_ids else None,
+                    "confidence": (r.get("confidence") or "").strip(), "reason": (r.get("reason") or "").strip()}
+    return None
+
+
+def link_view(data, cls, logs=None):
+    """{"answered", "total", "remaining": {test session: open test IDs}, "question"}; question = {"test", "cands",
+    "ai"} or None. Nothing is written."""
+    st = _state(data, cls)
+    cands, rows, done, todo = _link_queue(data, cls, st, logs)
+    out = {"answered": len(done), "total": len(done) + len(todo),
+           "remaining": {s: sum(s in cands[i]["sessions"] for i in todo) for s in _class_dates(cls)[1:]},
+           "question": None}
+    if todo:
+        i = todo[0]
+        person_ = lambda pid, k: {"id": pid, "tracks": sum(t["identity"] == pid for t in st),
+                                  "sessions": _person_rows(cls, [t for t in st if t["identity"] == pid], k)}
+        no = {_pair(r["id_a"], r["id_b"]) for r in load_merge_answers(data, cls).values() if r["answer"] == "no"}
+        out["question"] = {
+            "test": person_(i, 8),
+            "cands": [{**person_(c, 6), "cosine": round(cos, 3), "said_no": _pair(i, c) in no} for cos, c in cands[i]["cands"]],
+            "later": i in rows, "ai": _ai_hint(data, cls, i, [c for _, c in cands[i]["cands"]])}
+    return out
+
+
+def link_answer(data, cls, test_id, answer, cand_id=None, logs=None):
+    """One answer, one undo step. "link": every track of test_id is renamed to the candidate cand_id (act_person
+    merge); none / unsure / later only go to link_answers.csv (as does the link, for the progress count)."""
+    if not OLD.CLASS_RE.match(cls):
+        raise ValueError("bad class")
+    if answer not in LINK_ANSWERS:
+        raise ValueError("bad answer")
+    with _all_or_nothing(data, cls):
+        st = _state(data, cls)
+        cands, rows, done, todo = _link_queue(data, cls, st, logs)
+        if test_id not in todo:
+            raise ValueError("not an open test ID (answered already? reload the page)")
+        if answer == "link" and cand_id not in [c for _, c in cands[test_id]["cands"]]:
+            raise ValueError("not a candidate of this test ID")
+        cand = cand_id if answer == "link" else ""
+        old = []
+        if answer == "link":
+            act_person(data, cls, "merge", test_id, target=cand, _collect=old)
+        before = rows.pop(test_id, None)
+        rows[test_id] = {"test_id": test_id, "answer": answer, "cand_id": cand, "ts": time.strftime("%Y-%m-%d %H:%M:%S")}
+        _write_link_answers(data, cls, rows)
+        _push_undo(data, cls, "link" if answer == "link" else "link_" + answer, old[0]["cluster"] if old else test_id,
+                   old, link_prev=[test_id, before])
+        return {"ok": True, "test_id": test_id, "answer": answer, "cand_id": cand}
+
+
 # ---------- detection annotation (tab 3) ----------
 def det_progress(det, annotator):
     done = []
@@ -1368,6 +1512,11 @@ def make_handler(dl):
                     if c not in class_list(labels):
                         return self.js({"error": "bad class"}, 400)
                     return self.js(propose_view(labels, c, [s for s in q.get("skip", "").split(",") if s], logs, q.get("thr")))
+                if u.path == "/api/label/link":
+                    c = q.get("cls", "")
+                    if c not in class_list(labels):
+                        return self.js({"error": "bad class"}, 400)
+                    return self.js(link_view(labels, c, logs))
                 if u.path == "/api/label/next":
                     c = q.get("cls", "")
                     if c not in class_list(labels):
@@ -1418,6 +1567,8 @@ def make_handler(dl):
                                                       b.get("shown"), logs, b.get("thr", {k: v[0] for k, v in parse_qs(u.query).items()}.get("thr"))))
                 if u.path == "/api/label/propose":
                     return self.js(propose_answer(labels, c, b.get("members") or (), b.get("same") or (), b.get("mode") or "confirm", logs))
+                if u.path == "/api/label/link":
+                    return self.js(link_answer(labels, c, b.get("test_id"), b.get("answer"), b.get("cand_id"), logs))
                 if u.path == "/api/label/back":
                     cl, action = _back(labels, c, b.get("expect"))
                     return self.js({"ok": True, "cluster": cl, "action": action})

@@ -20,12 +20,15 @@ Revise and extend the IJIES paper (strategy A, see DECISIONS.md) using all downl
 - Protocol FROZEN 2026-12-16 (tag confirmatory-protocol-v1, local). Primary conf_b4_n3_vn, no gate, frozen B2 next to it, row for < 25 vectors. Deviations in protocol section 15: D1 class W added (2026-12-23), D2 actual labelling procedure + pair benchmark on test sessions (2026-12-24).
 - Classes (user-confirmed from face recurrence downloads/results/recurrence/session_matrix.txt + whole-class frames): X 10/07 m → 15/07, 17/07 m; Y 10/07 a → 17/07 a; Z 11/07 a → 16/07 a; W 11/07 m → 18/07, 25/07 m. Not used: 16/06 a (paper demo, 8 people), 16/07 m (single session), 17/07 evening (other class). Answers in downloads/labels/class_confirm.csv.
 - WAITING ON USER: merge IDs into persons on hub tab 2 "Nhóm đề xuất" (tags rất chắc / bình thường / đáng ngờ; start with Z). IDs now X 85, Y 172, Z 142, W 243; proposals at thr .45 → persons X 60, Y 70, Z 61, W 71 (X has ~45 students per session; per-session ID counts X 69/56/68 mean splits also within sessions). The machine never merges labels (user, 2026-12-24). Clusters < 3 tracks stay unlabelled (X 52, Y 82, Z 51, W 48 clusters).
+- WAITING ON USER (2026-12-27): hub tab 2 "Ghép buổi" (new, uncommitted: tools/review_hub/*, analysis/link_candidates.py, tests; 71 hub tests pass, lane reported full suite 330 pass). Only 16 X test IDs lack an enrolment (10/07) track; AI draft in downloads/labels/X/ai_trial/link_suggestions.csv: 3 medium links (X58→X02, X70→X37, X77→X27), 1 low, 1 NONE, 11 UNSURE. X58→X02 was answered "different" earlier by the user (said_no). Excess persons in X come mostly from 10/07 itself (69 IDs), handled in "Nhóm đề xuất". Quality filtering by norm does not help (downloads/results/quality_merge_X/README.md; 240/2236 clash pairs > .45, so no auto-merge).
 - AdaFace hints: downloads/results/cluster_agree_{X,Y,Z,W}/ (W: ARI 0.912, 13 possible mixes, w_ids.csv).
 - Hub: .venv/bin/python tools/review_hub/server.py → 127.0.0.1:8890 (dies with the session; restart). Overview frames: .venv/bin/python -m http.server 8891 --bind 127.0.0.1 --directory downloads/preview/classes. auto_label.py must run with the hub stopped (file lock + undo reset).
 - Re-embeds Q,E,D complete for class_1 evening, X, Y, Z, W sessions. Baseline thresholds: docs/baseline_thresholds.md (frozen ArcFace point fails 4-5/32 checks; state in paper).
 - Exploratory: pairs_v2 (downloads/results/pairs_v2/README.md): TAR@1e-3 A 16.5 [15.0,18.2], Q 5.7, E 8.2, D 16.0; per-camera strata fixed; intervals resample tracks (optimistic).
 
 ## Next
+
+0. Waiting on the advisor: IJIES deadline, and whether risk-controlled attendance goes into this revision or a second paper (notes/followup_literature.md "Novelty plan"). Either way, pre-declare it as protocol deviation D3 before the labels-locked tag.
 
 1. User finishes merging (Z, Y, X, W). Main agent then checks per-session ID counts vs whole-class frames and the AdaFace hints, asks only about conflicts.
 2. Lock: run_confirmatory.py --write_locks docs/confirmatory_locks.sha1, commit, tag confirmatory-labels-locked (4 labels.csv). Never replay X/Y/Z/W before both tags.
