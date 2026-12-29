@@ -461,10 +461,18 @@ async function mergeUndo(){
    into the ID with most tracks, N = no two are the same person, L = later (nothing saved), Z = undo the whole group.
    The proposals are recomputed after every step. */
 let PQ=null,PSEL=new Set(),PBUSY=false,PTHR='0.45';
+/* IDs with only side views (server: face_pose.csv) are left out of "Nhóm đề xuất" and "Ghép buổi" unless ticked. */
+let SHOWPROF=false;
+function profToggle(n,reload){
+  if(!n)return '';
+  const cb=el('input',{type:'checkbox',id:'showprof'});cb.checked=SHOWPROF;cb.onchange=()=>{SHOWPROF=cb.checked;cb.blur();reload()};
+  return el('span',{class:'profbar'},el('label',{},cb,' Hiện cả ID chỉ có mặt nghiêng'),
+    el('small',{class:'hint'},SHOWPROF?' Đang hiện cả '+n+' ID chỉ có mặt nghiêng':' Đã ẩn '+n+' ID chỉ có mặt nghiêng'));
+}
 const PTAG={sure:'rất chắc',normal:'bình thường',doubtful:'đáng ngờ'};
 async function showProp(){
   const cls=$('#cls').value;if(!cls)return;
-  try{PQ=await api('/api/label/propose?cls='+cls+'&thr='+PTHR+(PSKIP.length?'&skip='+PSKIP.map(encodeURIComponent).join(','):''));
+  try{PQ=await api('/api/label/propose?cls='+cls+'&thr='+PTHR+(SHOWPROF?'&all=1':'')+(PSKIP.length?'&skip='+PSKIP.map(encodeURIComponent).join(','):''));
     if(!PQ.skipped)PSKIP=[];PSEL=new Set(PQ.group?PQ.group.members.map(p=>p.id):[]);renderProp()}
   catch(e){flash('LỖI: '+e.message,true)}
 }
@@ -477,6 +485,7 @@ function renderProp(){
   ['0.55','0.50','0.45','0.40','0.35'].forEach(v=>ts.append(el('option',{value:v},v)));
   ts.value=PTHR;ts.onchange=()=>{PTHR=ts.value;PSKIP=[];ts.blur();showProp()};
   bar.append(el('label',{class:'mthr'},'Ngưỡng giống ≥ ',ts));
+  bar.append(profToggle(P.hidden,showProp));
   box.append(bar);
   const btns=el('div',{class:'btns',id:'pbtns'});
   const B=(cls,txt,k,fn,off)=>{const b=el('button',{class:cls},txt+' ',el('kbd',{},k));b.disabled=!!off;b.onclick=()=>{b.blur();fn()};btns.append(b)};
@@ -535,13 +544,14 @@ async function propUndo(){
 let KQ=null,KUNDO=0,KBUSY=false;
 async function showLink(){
   const cls=$('#cls').value;if(!cls)return;
-  try{KQ=await api('/api/label/link?cls='+cls);renderLink()}
+  try{KQ=await api('/api/label/link?cls='+cls+(SHOWPROF?'&all=1':''));renderLink()}
   catch(e){KQ=null;$('#llink').innerHTML='';flash('LỖI: '+e.message,true)}
 }
 function renderLink(){
   const box=$('#llink'),K=KQ,Q=K.question;box.innerHTML='';
   const bar=el('div',{class:'bar mtop'},el('b',{id:'kprog'},'Đã trả lời '+K.answered+' / '+K.total));
   for(const[s,n]of Object.entries(K.remaining))bar.append(el('span',{class:'mturn'},sesInfo(s).label+': còn '+n+' mã'));
+  bar.append(profToggle(K.hidden,showLink));
   box.append(bar);
   const btns=el('div',{class:'btns',id:'kbtns'});
   const B=(cls,txt,k,fn,off)=>{const b=el('button',{class:cls},txt+' ',el('kbd',{},k));b.disabled=!!off;b.onclick=()=>{b.blur();fn()};btns.append(b)};
@@ -567,7 +577,7 @@ function renderLink(){
 async function linkPost(answer,cand){
   if(!KQ||!KQ.question||KBUSY||SUB!=='link')return;KBUSY=true;
   const id=KQ.question.test.id;
-  try{await send('/api/label/link','POST',{cls:$('#cls').value,test_id:id,answer,cand_id:cand});KUNDO++;
+  try{await send('/api/label/link','POST',{cls:$('#cls').value,test_id:id,answer,cand_id:cand,all:SHOWPROF});KUNDO++;
     flash((answer==='link'?'Đã ghép '+id+' vào '+cand:'Đã ghi '+id+': '+{none:'không có ai',unsure:'không chắc',later:'để sau'}[answer])+' (Z để hoàn tác)');
     scrollTo(0,0);await showLink()}
   catch(e){flash('LỖI, chưa lưu: '+e.message,true)}finally{KBUSY=false}

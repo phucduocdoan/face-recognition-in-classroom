@@ -325,6 +325,15 @@ D2 (2026-12-24): the labelling procedure differs from section 5.
 - When: after the tag confirmatory-protocol-v1, before any label lock, and before any replay of an X, Y, Z or W test session.
 - Consequence: an enrolled student whose IDs are not merged across sessions is scored as a different person. The paper reports the number of IDs per session next to the number of persons estimated from whole-class frames.
 
+D3 (2026-12-29): AI-assisted identity merges, and IDs with only profile faces.
+
+- What: the user had no time to finish the merges of D2. At the user's request, and with the school's permission to let an AI system view the face crops, four AI agents (Claude Sonnet, one per class) answered the hub questions through the same interface and with the same rules as a human. The questions were "Ghép buổi" (for each test-session ID with no enroll track: which of the 5 nearest enroll IDs is it, none, or unsure) and "Nhóm đề xuất". An agent linked or merged only when it was confident. Unsure items stay as separate IDs. Every AI action, with its confidence and reason, is logged in downloads/labels/<class>/ai_labelling_log.csv. The labels from before the AI pass are kept in labels.before_ai_2026-12-29.csv. The user's own earlier answers (X merges, 21 W merges) were kept.
+- Audit: before the label lock, the user checks a random sample of AI decisions (links, merges, "none" and "different"), stratified by decision type and confidence. The paper reports the agreement with its interval. Decisions the user overturns are corrected before the lock.
+- Profile-only IDs: analysis/face_pose.py estimates yaw from SCRFD landmarks on up to 20 faces per track. An ID with fewer than 2 frontal faces (|yaw proxy| < 0.25) is flagged profile-only and is not asked. Its labels are kept. The paper reports these students as present but unrecognisable from the face, with results given with and without them. Flagged: X 1, Y 1, Z 2, W 11.
+- Why: there was not enough time for manual review before the deadline. Quality filtering by embedding norm did not reduce the work (downloads/results/quality_merge_X/README.md).
+- When: after the tag confirmatory-protocol-v1, before any label lock, and before any replay of an X, Y, Z or W test session.
+- Consequence: the labels are AI-assisted and human-audited, not fully human. The AI labeller (a general vision-language model) is independent of the face embedders under test, but its errors are not measured beyond the audit. Unsure items stay apart, so remaining errors are mostly splits, which score a returning student as a non-enrolled person. This lowers measured recall and can turn true recognitions into apparent wrong accepts, a bias against the system. IDs after the AI pass: X 82, Y 130, Z 84, W 149.
+
 ## 16. What is exploratory
 
 - The 15/07 evening class_1 pilot and its reconstructed gallery (gallery_src07), the 12 class_1-gallery negatives, and everything in section 1a.

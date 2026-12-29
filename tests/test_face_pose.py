@@ -1,4 +1,4 @@
-"""Tests for scripts/face_pose.py and the optional pose gate of scripts/clean_gallery.py."""
+"""Tests for scripts/face_pose.py, analysis/face_pose.py (profile-only IDs) and the pose gate of clean_gallery.py."""
 import sys
 from pathlib import Path
 
@@ -154,3 +154,22 @@ def test_video_landmarks_reads_the_logged_frames(tmp_path):
     import pytest
     with pytest.raises(SystemExit, match='decoding stopped'):
         fp.video_landmarks(path, rows.assign(frame=[9, 2, 2]), aligner=_StubAligner(), log_every=0)
+
+
+def test_profile_only_counts():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from analysis import face_pose as ap
+    turned = FRONT.copy(); turned[2, 0] += 20  # |yaw| about 0.57
+    slight = FRONT.copy(); slight[2, 0] += 8  # about 0.23: frontal at 0.25 and 0.30, not at 0.20
+    kps = [FRONT, slight, turned, FRONT, turned, FRONT]
+    found = [1, 1, 1, 0, 1, 1]
+    t = table(kps, detected=found)
+    faces = pd.DataFrame(dict(log_dir='s', camera='c', track_id=[1, 1, 1, 2, 2, 3], detected=found, yaw=ap.yaw_of(t)))
+    assert np.isnan(faces.yaw[3]) and abs(faces.yaw[2]) > 0.4
+    tracks = ap.count_tracks(faces)
+    assert tracks.n_frontal.tolist() == [2, 0, 1] and tracks.n_frontal_020.tolist() == [1, 0, 1]
+    lab = pd.DataFrame(dict(log_dir='s', camera='c', track_id=[1, 2, 3], identity=['X01', 'X02', 'X02']))
+    ids = ap.per_id(tracks, lab).set_index('id')
+    assert ids.loc['X01', ['n_faces', 'n_frontal', 'profile_only']].tolist() == [3, 2, 0]
+    assert ids.loc['X02', ['n_faces', 'n_frontal', 'profile_only']].tolist() == [3, 1, 1]
+    assert np.isclose(ids.loc['X02', 'no_landmark_share'], 1 / 3)

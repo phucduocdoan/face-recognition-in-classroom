@@ -1,6 +1,6 @@
 # Progress
 
-Updated: 2026-12-16. Rules: CLAUDE.md. Decisions: DECISIONS.md. Paper/review notes: notes/paper_notes.md.
+Updated: 2026-12-29. Rules: CLAUDE.md. Decisions: DECISIONS.md. Paper/review notes: notes/paper_notes.md.
 
 ## Goal
 
@@ -17,24 +17,23 @@ Revise and extend the IJIES paper (strategy A, see DECISIONS.md) using all downl
 
 ## Now
 
-- Protocol FROZEN 2026-12-16 (tag confirmatory-protocol-v1, local). Primary conf_b4_n3_vn, no gate, frozen B2 next to it, row for < 25 vectors. Deviations in protocol section 15: D1 class W added (2026-12-23), D2 actual labelling procedure + pair benchmark on test sessions (2026-12-24).
-- Classes (user-confirmed from face recurrence downloads/results/recurrence/session_matrix.txt + whole-class frames): X 10/07 m → 15/07, 17/07 m; Y 10/07 a → 17/07 a; Z 11/07 a → 16/07 a; W 11/07 m → 18/07, 25/07 m. Not used: 16/06 a (paper demo, 8 people), 16/07 m (single session), 17/07 evening (other class). Answers in downloads/labels/class_confirm.csv.
-- WAITING ON USER: merge IDs into persons on hub tab 2 "Nhóm đề xuất" (tags rất chắc / bình thường / đáng ngờ; start with Z). IDs now X 85, Y 172, Z 142, W 243; proposals at thr .45 → persons X 60, Y 70, Z 61, W 71 (X has ~45 students per session; per-session ID counts X 69/56/68 mean splits also within sessions). The machine never merges labels (user, 2026-12-24). Clusters < 3 tracks stay unlabelled (X 52, Y 82, Z 51, W 48 clusters).
-- WAITING ON USER (2026-12-27): hub tab 2 "Ghép buổi" (new, uncommitted: tools/review_hub/*, analysis/link_candidates.py, tests; 71 hub tests pass, lane reported full suite 330 pass). Only 16 X test IDs lack an enrolment (10/07) track; AI draft in downloads/labels/X/ai_trial/link_suggestions.csv: 3 medium links (X58→X02, X70→X37, X77→X27), 1 low, 1 NONE, 11 UNSURE. X58→X02 was answered "different" earlier by the user (said_no). Excess persons in X come mostly from 10/07 itself (69 IDs), handled in "Nhóm đề xuất". Quality filtering by norm does not help (downloads/results/quality_merge_X/README.md; 240/2236 clash pairs > .45, so no auto-merge).
-- AdaFace hints: downloads/results/cluster_agree_{X,Y,Z,W}/ (W: ARI 0.912, 13 possible mixes, w_ids.csv).
-- Hub: .venv/bin/python tools/review_hub/server.py → 127.0.0.1:8890 (dies with the session; restart). Overview frames: .venv/bin/python -m http.server 8891 --bind 127.0.0.1 --directory downloads/preview/classes. auto_label.py must run with the hub stopped (file lock + undo reset).
-- Re-embeds Q,E,D complete for class_1 evening, X, Y, Z, W sessions. Baseline thresholds: docs/baseline_thresholds.md (frozen ArcFace point fails 4-5/32 checks; state in paper).
-- Exploratory: pairs_v2 (downloads/results/pairs_v2/README.md): TAR@1e-3 A 16.5 [15.0,18.2], Q 5.7, E 8.2, D 16.0; per-camera strata fixed; intervals resample tracks (optimistic).
+- Protocol FROZEN 2026-12-16 (tag confirmatory-protocol-v1, local). Primary conf_b4_n3_vn, no gate, frozen B2 next to it. Deviations in protocol section 15: D1 class W added, D2 labelling procedure, D3 AI-assisted merges + profile-only IDs (2026-12-29).
+- Classes (user-confirmed): X 10/07 m → 15/07, 17/07 m; Y 10/07 a → 17/07 a; Z 11/07 a → 16/07 a; W 11/07 m → 18/07, 25/07 m. Not used: 16/06 a (demo), 16/07 m, 17/07 evening.
+- AI labelling pass done 2026-12-29 (DECISIONS "AI labelling"): IDs X 85→82, Y 172→130, Z 142→84, W 222→149. Logs downloads/labels/<c>/ai_labelling_log.csv; backups *.before_ai_2026-12-29.csv. Unsure items left apart (X 26, Y 78, Z 29, W 102).
+- RUNNING: sonnet lane removes false "no" rows (AI unsure members of partial merges, e.g. Z54–Z53, Z118–Z110) from merge_answers.csv (backup *.before_fix_2026-12-29.csv) and builds a 40-card audit set in hub tab 1 (downloads/review/questions_ai_audit.json, key ai_audit_key.csv, scorer analysis/ai_audit_score.py). Hub kept stopped while it writes.
+- Hub: .venv/bin/python tools/review_hub/server.py → 127.0.0.1:8890 (dies with the session). Overview: .venv/bin/python -m http.server 8891 --bind 127.0.0.1 --directory downloads/preview/classes.
+- Profile-only flag: analysis/face_pose.py; 15 IDs flagged (X 1, Y 1, Z 2, W 11); hub hides them by default.
+- test_e2e_four_classes failed once in a full run, passed alone (possibly flaky, cause unknown).
+- Exploratory: pairs_v2 TAR@1e-3 A 16.5, Q 5.7, E 8.2, D 16.0; quality filtering by norm does not help merges (downloads/results/quality_merge_X/README.md).
 
 ## Next
 
-0. Waiting on the advisor: IJIES deadline, and whether risk-controlled attendance goes into this revision or a second paper (notes/followup_literature.md "Novelty plan"). Either way, pre-declare it as protocol deviation D3 before the labels-locked tag.
-
-1. User finishes merging (Z, Y, X, W). Main agent then checks per-session ID counts vs whole-class frames and the AdaFace hints, asks only about conflicts.
+0. Waiting on the advisor: IJIES deadline, and whether risk-controlled attendance goes into this revision or a second paper (notes/followup_literature.md "Novelty plan"). If it goes in, pre-declare it as a further deviation before the labels-locked tag.
+1. User answers the 40 audit cards in hub tab 1; run analysis/ai_audit_score.py; fix overturned decisions; put the agreement into D3 and the paper notes.
 2. Lock: run_confirmatory.py --write_locks docs/confirmatory_locks.sha1, commit, tag confirmatory-labels-locked (4 labels.csv). Never replay X/Y/Z/W before both tags.
-3. One command: .venv/bin/python scripts/make_paper_tables.py --run --emb Q=downloads/logs_emb/QCFace_ir100 --emb E=downloads/logs_emb/E_adaface_ir101_webface12m --emb D=downloads/logs_emb/D_arcface_r100_ms1mv3 (thresholds from downloads/results/baseline_calib_ungated). Adjudicated numbers (12.3) are manual.
-4. Fill notes/response_letter_draft.md and notes/new_results_for_paper.md (private) with the results; ethics (R2.7) and other author items listed there.
-5. Optional: detection annotation (hub tab 3); nice-to-haves in docs/backlog.md (2026-12-24 run).
+3. One command: .venv/bin/python scripts/make_paper_tables.py --run --emb Q=downloads/logs_emb/QCFace_ir100 --emb E=downloads/logs_emb/E_adaface_ir101_webface12m --emb D=downloads/logs_emb/D_arcface_r100_ms1mv3. Adjudicated numbers (12.3) are manual.
+4. Fill notes/response_letter_draft.md and notes/new_results_for_paper.md (private); ethics (R2.7) must now also cover the AI viewing of faces.
+5. Optional: detection annotation (hub tab 3); nice-to-haves in docs/backlog.md.
 
 ## Done (since last commit)
 

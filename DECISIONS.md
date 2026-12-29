@@ -36,4 +36,6 @@ Newest first within each area. One line each: the decision, why, date.
 
 ## Data access
 
+- AI labelling: the user is busy and asked on 2026-12-29 that the AI do the identity labelling itself. Sonnet sub-agents answer "Ghép buổi" and "Nhóm đề xuất" through the hub API. Only confident links and merges are applied; unsure ones stay separate, which can only over-split. Every action is logged in downloads/labels/<cls>/ai_labelling_log.csv, with backups in *.before_ai_2026-12-29.csv. A human audit of a random sample is needed before locking, and the paper must disclose AI-assisted labelling plus the audit agreement (protocol deviation D3). This replaces "the machine never merges labels" (2026-12-24). (2026-12-29)
+
 - AI face viewing for labelling trial: user said on 2026-12-25 that the school has given permission. Sonnet sub-agents may view face crops of class X to suggest merges. Suggestions go to downloads/labels/X/ai_trial/ only, never into labels.csv; the user approves every merge, and any use is disclosed in the paper. (2026-12-25)

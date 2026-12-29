@@ -18,6 +18,8 @@ Suggestions in tab 2: if downloads/labels/<class>/track_emb.npz exists (analysis
   cluster view lists the 3 already-labelled IDs closest by cosine (numpy is imported only for this; no npz = no suggestions).
 Tab 4 ("Lớp học"): are these sessions the same class? Frames from tools/class_overview.py (preview/classes/ only,
   served under /cls/); answers in labels/class_confirm.csv.
+IDs that only ever show a side view (analysis/face_pose.py -> labels/<class>/face_pose*.csv) are left out of "Ghép
+buổi" (test ID and candidates) and "Nhóm đề xuất" unless the page asks for all (all=1); nothing is deleted.
 Images are served only from the allow-listed folders under downloads/ (ALLOWED_DIRS).
 Requests must name Host 127.0.0.1:<port> or localhost:<port>; writes must be Content-Type application/json.
 Writers take labels/<class>/.lock (flock), so tools/review_hub/auto_label.py cannot interleave with a save; still,
@@ -1110,7 +1112,7 @@ def mixed_clusters(results, cls):
     return {norm_cluster(c) for c in ids}
 
 
-def proposals(data, cls, logs=None, thr=None, st=None):
+def proposals(data, cls, logs=None, thr=None, st=None, hide=()):
     """{"thr", "ids_now", "persons_after", "n_groups", "groups"}: groups (size >= 2) of current IDs, see
     analysis/propose_persons.py; biggest first, then highest mean internal cosine. persons_after = IDs left if every
     group is accepted (IDs without an embedding stay alone). "tags" = number of groups per tag. Order: tag (TAGS),
@@ -1119,7 +1121,7 @@ def proposals(data, cls, logs=None, thr=None, st=None):
     SURE_MIN, else "normal" (clashing IDs are never grouped). A tag only ranks and warns, it changes no label.
     group = {"key": "A|B|..", "tag", "why", "mean", "min" (internal cosines),
     "members": [{"id", "cosine" (to the group mean), "tracks", "sessions": [log_dir]}]}. "no" answers block a merge,
-    mapped through earlier merges (_answered_keys). Nothing is written."""
+    mapped through earlier merges (_answered_keys). IDs in hide are left out before grouping. Nothing is written."""
     thr = merge_thr(thr, PROPOSE_THR)
     st = _state(data, cls) if st is None else st
     ids_now = len({t["identity"] for t in st if t["identity"]})
@@ -1130,6 +1132,8 @@ def proposals(data, cls, logs=None, thr=None, st=None):
         return out
     import numpy as np
     ids, S, tr = ctx
+    keep = [n for n, i in enumerate(ids) if i not in hide]
+    ids, S = [ids[n] for n in keep], S[np.ix_(keep, keep)]
     means = _unit_means(data, cls, st)
     rows = load_merge_answers(data, cls)
     rep, _ = _answered_keys(rows)
@@ -1166,11 +1170,14 @@ def proposals(data, cls, logs=None, thr=None, st=None):
     return out
 
 
-def propose_view(data, cls, skip=(), logs=None, thr=None):
+def propose_view(data, cls, skip=(), logs=None, thr=None, show_all=False):
     """proposals() with only the first group not in skip (group keys put off with "Để sau"; all put off: the queue
-    restarts, not on the last one) as "group", its members' sessions with crops; "skipped" = groups passed over."""
+    restarts, not on the last one) as "group", its members' sessions with crops; "skipped" = groups passed over;
+    "hidden" = profile-only IDs (left out unless show_all)."""
     st = _state(data, cls)
-    out = proposals(data, cls, logs, thr, st)
+    prof = profile_only(data, cls, st)
+    out = proposals(data, cls, logs, thr, st, () if show_all else prof)
+    out["hidden"] = len(prof)
     groups = out.pop("groups")
     skip = list(skip)
     fresh = [g for g in groups if g["key"] not in skip]
@@ -1236,6 +1243,29 @@ def _propose_answer(data, cls, members, same, mode, logs):
             "no": sum(i[2] == "no" for i in items)}
 
 
+# ---------- profile-only IDs ----------
+MIN_FRONTAL = 2  # fewer frontal faces than this = profile only (analysis/face_pose.py)
+
+
+def profile_only(data, cls, st):
+    """Current IDs that only show a side view; empty without labels/<class>/face_pose.csv. With face_pose_tracks.csv
+    the frontal faces are summed over the ID's current tracks (merges are followed; an ID with a track that was never
+    measured is not flagged), else the per-ID rows of face_pose.csv are used."""
+    d = Path(data) / cls
+    if not (d / "face_pose.csv").is_file():
+        return set()
+    if not (d / "face_pose_tracks.csv").is_file():
+        return {r["id"] for r in OLD.read_csv(d / "face_pose.csv") if int(r["n_frontal"]) < MIN_FRONTAL}
+    n = {(r["log_dir"], r["camera"], r["track_id"]): int(r["n_frontal"]) for r in OLD.read_csv(d / "face_pose_tracks.csv")}
+    frontal, unknown = {}, set()
+    for t in st:
+        if t["identity"]:
+            if _tk(t) not in n:
+                unknown.add(t["identity"])
+            frontal[t["identity"]] = frontal.get(t["identity"], 0) + n.get(_tk(t), 0)
+    return {i for i, k in frontal.items() if k < MIN_FRONTAL and i not in unknown}
+
+
 # ---------- cross-session linking ("Ghép buổi") ----------
 # Test ID = an ID with no track in the class's earliest session (enrolment), enrolment ID = one with a track there.
 LINK_COLS = ("test_id", "answer", "cand_id", "ts")
@@ -1264,10 +1294,11 @@ def _restore_link(data, cls, test_id, row):  # caller holds the lock
     _write_link_answers(data, cls, rows)
 
 
-def link_candidates(data, cls, st=None, logs=None, enrol=None):
+def link_candidates(data, cls, st=None, logs=None, enrol=None, hide=()):
     """{test_id: {"sessions": [log_dir], "cands": [(cosine, enrolment id)]}} for every test ID in labels.csv
     (answered or not): the LINK_TOP enrolment IDs by cosine of the ID mean embeddings, without those in the same clip
-    at the same time (_clash). cands is empty when the test ID has no embedding. Also used by
+    at the same time (_clash). cands is empty when the test ID has no embedding. IDs in hide are neither test IDs nor
+    candidates. Also used by
     analysis/link_candidates.py. Nothing is written."""
     st = _state(data, cls) if st is None else st
     enrol = enrol or _class_dates(cls)[0]
@@ -1278,7 +1309,9 @@ def link_candidates(data, cls, st=None, logs=None, enrol=None):
     means = _unit_means(data, cls, st)
     base = [i for i, ts in tr.items() if any(t["log_dir"] == enrol for t in ts)]
     out = {}
-    for i in sorted(set(tr) - set(base)):
+    test = sorted(set(tr) - set(base) - set(hide))
+    base = [i for i in base if i not in hide]
+    for i in test:
         cands = []
         if i in means:
             for cos, c in sorted(((float(means[i] @ means[c]), c) for c in base if c in means), key=lambda x: (-x[0], x[1])):
@@ -1290,10 +1323,10 @@ def link_candidates(data, cls, st=None, logs=None, enrol=None):
     return out
 
 
-def _link_queue(data, cls, st, logs):
+def _link_queue(data, cls, st, logs, hide=()):
     """(candidates, answers, answered test ids, open test ids in asking order): never answered first by top-1 cosine
     (none last), then the "later" ones, oldest first. A "link" row counts only while its test ID is gone."""
-    cands = link_candidates(data, cls, st, logs)
+    cands = link_candidates(data, cls, st, logs, hide=hide)
     rows = load_link_answers(data, cls)
     done = {i for i, r in rows.items() if r["answer"] in ("none", "unsure") or (r["answer"] == "link" and i not in cands)}
     later = [i for i, r in rows.items() if r["answer"] == "later" and i in cands]
@@ -1316,12 +1349,13 @@ def _ai_hint(data, cls, test_id, cand_ids):
     return None
 
 
-def link_view(data, cls, logs=None):
-    """{"answered", "total", "remaining": {test session: open test IDs}, "question"}; question = {"test", "cands",
+def link_view(data, cls, logs=None, show_all=False):
+    """{"hidden": profile-only IDs (left out unless show_all), "answered", "total", "remaining": {test session: open test IDs}, "question"}; question = {"test", "cands",
     "ai"} or None. Nothing is written."""
     st = _state(data, cls)
-    cands, rows, done, todo = _link_queue(data, cls, st, logs)
-    out = {"answered": len(done), "total": len(done) + len(todo),
+    prof = profile_only(data, cls, st)
+    cands, rows, done, todo = _link_queue(data, cls, st, logs, () if show_all else prof)
+    out = {"hidden": len(prof), "answered": len(done), "total": len(done) + len(todo),
            "remaining": {s: sum(s in cands[i]["sessions"] for i in todo) for s in _class_dates(cls)[1:]},
            "question": None}
     if todo:
@@ -1336,7 +1370,7 @@ def link_view(data, cls, logs=None):
     return out
 
 
-def link_answer(data, cls, test_id, answer, cand_id=None, logs=None):
+def link_answer(data, cls, test_id, answer, cand_id=None, logs=None, show_all=False):
     """One answer, one undo step. "link": every track of test_id is renamed to the candidate cand_id (act_person
     merge); none / unsure / later only go to link_answers.csv (as does the link, for the progress count)."""
     if not OLD.CLASS_RE.match(cls):
@@ -1345,7 +1379,7 @@ def link_answer(data, cls, test_id, answer, cand_id=None, logs=None):
         raise ValueError("bad answer")
     with _all_or_nothing(data, cls):
         st = _state(data, cls)
-        cands, rows, done, todo = _link_queue(data, cls, st, logs)
+        cands, rows, done, todo = _link_queue(data, cls, st, logs, () if show_all else profile_only(data, cls, st))
         if test_id not in todo:
             raise ValueError("not an open test ID (answered already? reload the page)")
         if answer == "link" and cand_id not in [c for _, c in cands[test_id]["cands"]]:
@@ -1511,12 +1545,13 @@ def make_handler(dl):
                     c = q.get("cls", "")
                     if c not in class_list(labels):
                         return self.js({"error": "bad class"}, 400)
-                    return self.js(propose_view(labels, c, [s for s in q.get("skip", "").split(",") if s], logs, q.get("thr")))
+                    return self.js(propose_view(labels, c, [s for s in q.get("skip", "").split(",") if s], logs, q.get("thr"),
+                                                q.get("all") == "1"))
                 if u.path == "/api/label/link":
                     c = q.get("cls", "")
                     if c not in class_list(labels):
                         return self.js({"error": "bad class"}, 400)
-                    return self.js(link_view(labels, c, logs))
+                    return self.js(link_view(labels, c, logs, q.get("all") == "1"))
                 if u.path == "/api/label/next":
                     c = q.get("cls", "")
                     if c not in class_list(labels):
@@ -1568,7 +1603,7 @@ def make_handler(dl):
                 if u.path == "/api/label/propose":
                     return self.js(propose_answer(labels, c, b.get("members") or (), b.get("same") or (), b.get("mode") or "confirm", logs))
                 if u.path == "/api/label/link":
-                    return self.js(link_answer(labels, c, b.get("test_id"), b.get("answer"), b.get("cand_id"), logs))
+                    return self.js(link_answer(labels, c, b.get("test_id"), b.get("answer"), b.get("cand_id"), logs, b.get("all") is True))
                 if u.path == "/api/label/back":
                     cl, action = _back(labels, c, b.get("expect"))
                     return self.js({"ok": True, "cluster": cl, "action": action})

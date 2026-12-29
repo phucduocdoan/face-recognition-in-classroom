@@ -1261,3 +1261,48 @@ def test_link_cli_and_http(tmp_path, capsys):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+# ---- profile-only IDs (analysis/face_pose.py) ----
+def write_pose(d, frontal):
+    """frontal: {(log_dir, track_id): n_frontal}."""
+    (d / 'X' / 'face_pose.csv').write_text('id,n_faces,n_frontal\n')
+    (d / 'X' / 'face_pose_tracks.csv').write_text('log_dir,camera,track_id,n_frontal\n' + ''.join(
+        f'{s},CAM_1,{t},{n}\n' for (s, t), n in frontal.items()))
+
+
+def test_profile_only_hidden_from_link(tmp_path):
+    d, logs = link_class(tmp_path)
+    assert hub.link_view(d, 'X', logs)['hidden'] == 0
+    keys = [(E, 1), (T1, 9), (E, 2), (T1, 3), (T2, 4), (T2, 5), (T1, 6)]
+    write_pose(d, {**dict.fromkeys(keys, 5), (E, 2): 1, (T1, 3): 0})  # X02 (enrolment) and X03 (test) are profile only
+    v = hub.link_view(d, 'X', logs)
+    assert v['hidden'] == 2 and v['total'] == 2 and v['question']['test']['id'] in ('X04', 'X05')
+    assert all(c['id'] == 'X01' for c in v['question']['cands'])
+    everything = hub.link_view(d, 'X', logs, show_all=True)
+    assert everything['total'] == 3 and everything['question']['test']['id'] == 'X03' and everything['hidden'] == 2
+    with pytest.raises(ValueError):
+        hub.link_answer(d, 'X', 'X03', 'none', logs=logs)
+    hub.link_answer(d, 'X', 'X03', 'none', logs=logs, show_all=True)
+    write_pose(d, dict.fromkeys(keys[:-1], 0))  # a track that was never measured keeps its ID visible
+    assert hub.profile_only(d, 'X', hub._state(d, 'X')) == {'X01', 'X02', 'X03', 'X04'}
+
+
+def test_profile_only_hidden_from_proposals(tmp_path):
+    d = tmp_path / 'labels'
+    d.mkdir(parents=True)
+    make_merge_class(d, BASE)
+    assert {p['id'] for p in hub.propose_view(d, 'X')['group']['members']} == {'X01', 'X02', 'X03'}
+    (d / 'X' / 'face_pose.csv').write_text('id,n_faces,n_frontal\nX01,9,9\nX02,4,1\nX03,8,5\nX04,4,0\n')
+    v = hub.propose_view(d, 'X')
+    assert v['hidden'] == 2 and v['ids_now'] == 4 and {p['id'] for p in v['group']['members']} == {'X01', 'X03'}
+    assert {p['id'] for p in hub.propose_view(d, 'X', show_all=True)['group']['members']} == {'X01', 'X02', 'X03'}
+    srv = ThreadingHTTPServer(('127.0.0.1', 0), hub.make_handler(tmp_path))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f'http://127.0.0.1:{srv.server_address[1]}/api/label/propose?cls=X'
+    try:
+        assert len(json.load(urllib.request.urlopen(url))['group']['members']) == 2
+        assert len(json.load(urllib.request.urlopen(url + '&all=1'))['group']['members']) == 3
+    finally:
+        srv.shutdown()
+        srv.server_close()
