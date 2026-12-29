@@ -20,7 +20,7 @@ Revise and extend the IJIES paper (strategy A, see DECISIONS.md) using all downl
 - Protocol FROZEN 2026-12-16 (tag confirmatory-protocol-v1, local). Primary conf_b4_n3_vn, no gate, frozen B2 next to it. Deviations in protocol section 15: D1 class W added, D2 labelling procedure, D3 AI-assisted merges + profile-only IDs (2026-12-29).
 - Classes (user-confirmed): X 10/07 m → 15/07, 17/07 m; Y 10/07 a → 17/07 a; Z 11/07 a → 16/07 a; W 11/07 m → 18/07, 25/07 m. Not used: 16/06 a (demo), 16/07 m, 17/07 evening.
 - AI labelling pass done 2026-12-29 (DECISIONS "AI labelling"): IDs X 85→82, Y 172→130, Z 142→84, W 222→149. Logs downloads/labels/<c>/ai_labelling_log.csv; backups *.before_ai_2026-12-29.csv. Unsure items left apart (X 26, Y 78, Z 29, W 102).
-- RUNNING: sonnet lane removes false "no" rows (AI unsure members of partial merges, e.g. Z54–Z53, Z118–Z110) from merge_answers.csv (backup *.before_fix_2026-12-29.csv) and builds a 40-card audit set in hub tab 1 (downloads/review/questions_ai_audit.json, key ai_audit_key.csv, scorer analysis/ai_audit_score.py). Hub kept stopped while it writes.
+- Done 2026-12-29: 25 false "no" rows removed (X 3, Y 4, Z 4, W 14; backups merge_answers.before_fix_2026-12-29.csv). 40 audit cards in hub tab 1 (downloads/review/questions_ai_audit.json, seed 20261229, key ai_audit_key.csv). WAITING ON USER to answer them.
 - Hub: .venv/bin/python tools/review_hub/server.py → 127.0.0.1:8890 (dies with the session). Overview: .venv/bin/python -m http.server 8891 --bind 127.0.0.1 --directory downloads/preview/classes.
 - Profile-only flag: analysis/face_pose.py; 15 IDs flagged (X 1, Y 1, Z 2, W 11); hub hides them by default.
 - test_e2e_four_classes failed once in a full run, passed alone (possibly flaky, cause unknown).
