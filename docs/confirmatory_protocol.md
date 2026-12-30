@@ -347,6 +347,7 @@ D5 (2026-12-30): run bookkeeping, no code or data change.
 
 - What: during the embedder A run (started at commit 92a765f with a clean tree; the guard passed), the main agent edited one line of PROGRESS.md (the work log). The A run finished normally, but its run_info.json says "dirty": true, and the guard then refused the next run (baseline Q). PROGRESS.md is read by no script.
 - Fix: the log edits were committed and make_paper_tables.py --run was started again; it reuses the finished A run (downloads/confirmatory) and runs only the missing baselines and the alternative-label run. No numbers were looked at before the rerun except the A log tail that the runner prints.
+- Second stop: the alternative-label run then finished, and the guard refused baseline Q because docs/confirmatory_locks_baselines.sha1 had not been written (step 5 allows it after the first run). It was written with the runner (--emb_root <model> --write_locks, once per Q, E, D into scratch files, joined, 1062 lines = 3 x 354), committed, and the run started again. No baseline result existed before the lock.
 
 ## 16. What is exploratory
 
