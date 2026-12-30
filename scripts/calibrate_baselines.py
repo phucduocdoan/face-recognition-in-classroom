@@ -383,6 +383,7 @@ def pilot_run(model, thr, gal=None, splits=('calib', 'T07', 'T06', 'T02')):
     """DataFrame: point, split, confirmed, confirmed_present, id_correct, missed, present, accepted_faces,
     confirmed_not_present, not_present_ids. Same definitions as downloads/results/explore_rule/explore_rule.py."""
     import analysis.replay as rp
+    from analysis.pilot_funnel import present_pairs
     gal = gal or load_gallery(model)
     root = ROOT / MODEL_ROOTS[model.split('_')[0]] / SESSION
     entries = rp.read_entries(mapping=GS / 'mapping_split.csv')
@@ -392,10 +393,10 @@ def pilot_run(model, thr, gal=None, splits=('calib', 'T07', 'T06', 'T02')):
     tracks = pd.read_csv(GS / 'track_labels_m.csv', dtype={'identity': str, 'top_label': str}, keep_default_na=False)
     import reconstruct_gallery as rg
     enrolled = set(gal.labels)
-    pres = {}
-    for r in tracks.itertuples():
-        if r.identity and r.identity in enrolled:
-            pres.setdefault(rg.SPLIT_OF[r.camera], set()).add(r.identity)
+    pres = {}  # present = an aligned face on a labelled track
+    for split, i in present_pairs(tracks[tracks.camera.map(rg.SPLIT_OF).isin(splits)], root):
+        if i in enrolled:
+            pres.setdefault(split, set()).add(i)
     ident = {(r.camera, int(r.track_id)): r.identity for r in tracks.itertuples()}
     pts = pilot_points(thr)
     acc = []
