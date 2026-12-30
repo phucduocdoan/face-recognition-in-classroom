@@ -337,6 +337,12 @@ D3 (2026-12-29): AI-assisted identity merges, and IDs with only profile faces.
 - Sensitivity labels (declared before the lock): AI negatives are unreliable, so the locked labels are over-split. A second label set, downloads/labels_alt (analysis/make_alt_labels.py), links every still-unlinked test-session ID to its cosine top-1 enrolment candidate, unless that creates a clash. The primary rule and B2 are also reported on it (table T11). The primary result stays on the locked labels.
 - Consequence: the labels are AI-assisted and human-audited, not fully human. The AI labeller (a general vision-language model) is independent of the face embedders under test, but its errors are not measured beyond the audit. Unsure items stay apart, so remaining errors are mostly splits, which score a returning student as a non-enrolled person. This lowers measured recall and can turn true recognitions into apparent wrong accepts, a bias against the system. IDs after the AI pass: X 82, Y 130, Z 84, W 149.
 
+D4 (2026-12-30): replay speed-up, code only.
+
+- What: analysis/replay.py now caches each log's FAISS search and per-face decision statistics in <out_root>/stats_cache and reuses them across rules (commit 8897022). The rules, thresholds and data are unchanged.
+- Check: a fresh run of class X with the new code (downloads/confirmatory_verifyX) gave byte-identical replay_*_full.csv and accepted_*_full.csv for all 10 configurations (B0, B1, B2, B2vn, B3, B4, B4n3, B4n3vn, FAD, FAD with prototypes) compared with the run before the change. GPU search and thread limits were rejected because they change FAISS output bits.
+- When: after the tag confirmatory-labels-locked. Before the change, only class X with embedder A had been replayed (downloads/confirmatory_partial_2026-12-30). Those results were not looked at before the rerun.
+
 ## 16. What is exploratory
 
 - The 15/07 evening class_1 pilot and its reconstructed gallery (gallery_src07), the 12 class_1-gallery negatives, and everything in section 1a.
