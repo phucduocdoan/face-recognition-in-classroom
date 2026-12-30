@@ -11,6 +11,9 @@ leave-camera-out, all through analysis.stats, plus analysis.probes (section 12.2
 (students with fewer than 25 gallery vectors, section 12.4).
 --set primary runs only the headline rules (conf_b4_n3_vn, paper_b2, FAD hits 3 / 5 s, no prototypes) and
 the two secondary vote variants.
+Sensitivity run on the alternative labels (analysis/make_alt_labels.py, protocol deviation D3):
+--labels_root downloads/labels_alt with its own --out_root; the same guards apply, and --write_locks also
+records the alternative labels.csv that exist (make_paper_tables.py --alt_labels, table T11).
 The gallery has NO pose gate by default (user decision 2026-12-16), so no video is read. --pose_gate
 (sensitivity run, own --out_root) adds the gate: landmarks from the source video frames, so the videos named
 in index.csv must be present. --landmarks_root reuses the landmark tables of an earlier run (with --pose_gate)
@@ -62,6 +65,7 @@ CLEAN_DEFAULTS = ['--version', 'v1', '--dup_thr', '0.8', '--outlier_thr', '0.2',
 SEED = 20260101
 FAD_GRID = [(h, s, p) for p in (0, 1) for h in (3, 2) for s in (5, 0)]
 DEFAULT_OUT = 'downloads/confirmatory'
+ALT_LABELS = 'labels_alt'  # downloads/labels_alt: the sensitivity labels, beside downloads/labels
 THRESHOLD_FILE = 'docs/baseline_thresholds.md'
 GUARD_TAGS = ('confirmatory-protocol-v1', 'confirmatory-labels-locked')
 LOCK_FILE = 'docs/confirmatory_locks.sha1'
@@ -571,6 +575,13 @@ def lock_inputs(cfg, classes, logs, index, labels_root, overrides, emb_root=None
     return sorted(files)
 
 
+def alt_label_files(labels_root, classes):
+    """The alternative labels (analysis/make_alt_labels.py, sensitivity table T11) that exist: the folder
+    labels_alt beside labels_root, one labels.csv per class. Secondary: locked when present, never required."""
+    alt = Path(labels_root).parent / ALT_LABELS
+    return [p.resolve() for c in classes if (p := alt / c / 'labels.csv').is_file()]
+
+
 def write_locks(path, files, root=ROOT):
     """Writes "<sha1>  <path>" lines (paths relative to the repo root when inside it); never overwrites."""
     path = Path(path)
@@ -724,6 +735,9 @@ def main(argv=None):
     if a.pose_gate and Path(a.out_root).resolve() == default_out:
         raise SystemExit('--pose_gate needs its own --out_root (not the default): the primary results of '
                          'the protocol (no gate) must not be overwritten or mixed')
+    if Path(a.labels_root).resolve().name == ALT_LABELS and Path(a.out_root).resolve() == default_out:
+        raise SystemExit('the alternative labels (labels_alt) need their own --out_root (not the default): the '
+                         'primary results must not be overwritten or mixed')
     if a.pose_gate and a.emb_root:
         raise SystemExit('--pose_gate does not apply to a baseline embedder (--emb_root): its galleries are the '
                          'kept-face manifests of the --ref_root run and so have that run\'s gate setting')
@@ -738,6 +752,8 @@ def main(argv=None):
     overrides = a.camera_overrides or str(CAMERA_OVERRIDES)
     if a.write_locks:
         files = lock_inputs(classes, a.classes, a.logs, a.index, a.labels_root, overrides, a.emb_root)
+        if not a.emb_root:
+            files = sorted({*files, *alt_label_files(a.labels_root, a.classes)})
         print(f'{write_locks(a.write_locks, files)} lines -> {a.write_locks}')
         return
     lock_sha1 = None

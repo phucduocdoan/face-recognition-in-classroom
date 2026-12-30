@@ -686,6 +686,26 @@ def test_write_locks_option_and_missing_session_logs(tmp_path):
                  '--write_locks', str(tmp_path / 'l.sha1')])
 
 
+def test_alt_labels_are_locked_and_need_their_own_out_root(tmp_path):
+    repo, g, cfg, files, _ = _locked_repo(tmp_path)
+    lab, alt = repo / 'downloads/labels', repo / 'downloads/labels_alt'
+    assert RC.alt_label_files(lab, ['X']) == []  # secondary: nothing required
+    with pytest.raises(SystemExit, match='does not list the labels'):
+        (alt / 'X').mkdir(parents=True)
+        (alt / 'X' / 'labels.csv').write_text('alt\n')
+        RC.check_locks(['X'], alt, root=repo, cfg=cfg)  # an alt run on labels that were never locked
+    c = tmp_path / 'c.json'
+    c.write_text(json.dumps(cfg))
+    logs = repo / 'downloads/logs'
+    args = ['--classes', 'X', '--classes_json', str(c), '--labels_root', str(lab), '--logs', str(logs),
+            '--index', str(logs / 'index.csv'), '--camera_overrides', str(repo / 'docs/camera_overrides.csv')]
+    RC.main([*args, '--write_locks', str(tmp_path / 'l.sha1')])
+    listed = [line.split()[1] for line in (tmp_path / 'l.sha1').read_text().splitlines()]
+    assert sum(p.endswith(('labels/X/labels.csv', 'labels_alt/X/labels.csv')) for p in listed) == 2
+    with pytest.raises(SystemExit, match='need their own --out_root'):
+        RC.main(['--classes', 'X', '--labels_root', str(alt)])
+
+
 def test_known_embedder_thresholds_must_match_the_recorded_ones():
     q = dict(emb_root='/x/QCFace_ir100', tau=0.76, delta=0.38, rho=0.8, tau_b0=0.90)
     a = _args(**q)

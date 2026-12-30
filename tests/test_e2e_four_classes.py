@@ -69,8 +69,23 @@ def test_one_command_makes_every_table(tmp_path):
     del argv[at:at + len(THR)]
     # baselines take their thresholds from the command line: run A first, then the whole command
     MPT.RC.main([*argv[argv.index('--classes'):], '--out_root', str(run), '--n_boot', '30'])
-    MPT.main([*argv, *THR])
+    # alternative labels: in X the stranger of the test sessions is taken to be the absent student X03
+    shutil.copytree(tmp_path / 'labels', tmp_path / 'labels_alt')
+    f = tmp_path / 'labels_alt' / 'X' / 'labels.csv'
+    f.write_text(f.read_text().replace(',X90,', ',X03,'))
+    with pytest.raises(SystemExit, match='add --run'):
+        MPT.main(['--run_root', str(run), '--alt_labels', str(tmp_path / 'labels_alt')])
+    MPT.main([*argv, *THR, '--alt_labels', str(tmp_path / 'labels_alt')])
     out = run / 'paper_tables'
+    t11, t2a = pd.read_csv(out / 'T11_alt_labels.csv'), pd.read_csv(out / 'T2_primary.csv')
+    assert list(t11.columns) == list(t2a.columns) and set(t11.rule) == {'B4n3vn', 'B2'} and len(t11) == (6 + 1) * 2
+    x = lambda t: t[(t['class'] == 'X') & (t.rule == 'B2')].present_pairs.sum()  # noqa: E731
+    assert x(t11) == x(t2a) + 2  # X03 now present in both X test sessions
+    assert 'T11_alt_labels' in (out / 'README.md').read_text()
+    assert json.loads((tmp_path / 'conf_alt' / 'run_info.json').read_text())['rule_set'] == 'primary'
+    with pytest.raises(SystemExit, match='was not run on the labels'):
+        MPT.main(['--run_root', str(run), '--alt_labels', str(tmp_path / 'labels'), '--n_boot', '30',
+                  '--out', str(tmp_path / 't3')])
     names = ['T1_design', 'T2_primary', 'T3_rules', 'T3_diffs', 'T4_camera', 'T5_leave_camera_out', 'T5_lco_diffs',
              'T5_lco_removed', 'T6_baselines', 'T6_diffs', 'T7_roster', 'T7_time_to_confirm', 'T7_face_rates',
              'T7_probes', 'T8_audit', 'T9_gallery_steps', 'T9_gallery_students', 'T9_floor', 'T10_low_vectors']

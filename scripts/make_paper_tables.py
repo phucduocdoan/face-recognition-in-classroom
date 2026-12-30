@@ -9,6 +9,8 @@ Reads the output folders of scripts/run_confirmatory.py and writes, per table, <
 Numbers come from the statistics the runner wrote; only what the protocol asks for and the runner does not
 write is computed here, with the same analysis.stats functions, seed and student clusters: the per-camera-serial
 table (T4), the full minus leave-out differences of B2 (T5) and all embedders side by side (T6).
+--alt_labels downloads/labels_alt adds the sensitivity table T11 (the columns of T2; primary rule and B2 on the
+alternative labels, run in <run>_alt).
 --run goes through run_confirmatory, so its guards apply; unknown arguments are passed on to it.
 """
 import argparse
@@ -150,19 +152,20 @@ class Tables:
 
 
 # ------------------------------------------------------------------ tables
-def t2_primary(run, T):
+def primary_table(run, T, rules, label):
+    """P1 and P2 of one run per class x session and pooled, one row per rule (the columns of T2)."""
     truth, audit = read(run / 'truth_all.csv'), run / 'audit' / 'audit_summary.csv'
     aud = read(audit) if audit.is_file() else pd.DataFrame()
     if len(aud):
         aud = named(aud[aud.level == 'session'])
     else:
-        T.missing.append('T2/T8: no audit/audit_summary.csv (no unresolved counts)')
+        T.missing.append(f'{label}: no audit/audit_summary.csv (no unresolved counts)')
     sessions = list(dict.fromkeys(truth.session[truth.session.str.count(r'\|') == 1]))
     parts = []
     for scope in [*sessions, 'pooled']:
         d = run / 'stats_pooled' if scope == 'pooled' else run / 'stats_sessions' / scope.replace('|', '_')
         tr = truth[truth.session.isin(sessions if scope == 'pooled' else [scope])]
-        h = headline(read(d / 'metrics.csv'), read(d / 'zero_events.csv'), tr, HEAD)
+        h = headline(read(d / 'metrics.csv'), read(d / 'zero_events.csv'), tr, rules)
         if len(aud):
             a = aud[aud.block == 'all'] if scope == 'pooled' else aud[(aud.block == 'session') & (aud.session == scope)]
             for c in ('unresolved_present', 'unresolved_absent'):
@@ -171,9 +174,27 @@ def t2_primary(run, T):
         h.insert(0, 'class', cls)
         h.insert(1, 'session', ses)
         parts.append(h)
+    return pd.concat(parts)
+
+
+PRIMARY_SOURCE = 'stats_pooled/, stats_sessions/*/ (metrics.csv, zero_events.csv), audit/audit_summary.csv, truth_all.csv'
+
+
+def t2_primary(run, T):
     T.add('T2_primary', 'P1 identity-correct recall and P2 false attendance, per class x session and pooled',
-          pd.concat(parts), 'stats_pooled/, stats_sessions/*/ (metrics.csv, zero_events.csv), '
-          'audit/audit_summary.csv, truth_all.csv')
+          primary_table(run, T, HEAD, 'T2/T8'), PRIMARY_SOURCE)
+
+
+def t11_alt_labels(alt_run, alt_labels, T):
+    """Sensitivity (protocol deviation D3): the primary rule and B2 on the alternative labels."""
+    info = json.loads((alt_run / 'run_info.json').read_text()) if (alt_run / 'run_info.json').is_file() else {}
+    if not info.get('statistics_run') or (info.get('guarded_classes') and not info.get('stats_cluster_by_identity')):
+        raise SystemExit(f'{alt_run}: no finished run with statistics on the alternative labels; no T11 from it')
+    classes = list(info.get('labels_sha1') or {})
+    if not classes or info['labels_sha1'] != RC.labels_sha1(alt_labels, classes):
+        raise SystemExit(f'{alt_run} was not run on the labels in {alt_labels} (labels_sha1 in its run_info.json)')
+    T.add('T11_alt_labels', 'Sensitivity: primary rule and B2 on the alternative labels',
+          primary_table(alt_run, T, RC.HEADLINE, 'T11'), f'{alt_run}: {PRIMARY_SOURCE}; labels {alt_labels}')
 
 
 def t3_rules(run, T):
@@ -333,7 +354,21 @@ def t9_gallery(run, classes, T):
           'floor_table.csv')
 
 
-def make(run, baselines, out, n_boot):
+def without_thresholds(args):
+    """The passed-on arguments without the baseline thresholds (embedder A refuses them); "--x v" and "--x=v"."""
+    out, skip = [], False
+    for x in args:
+        if skip:
+            skip = False
+        elif x.split('=')[0] in ('--tau', '--delta', '--rho', '--top_k', '--tau_b0', '--thresholds_file'):
+            skip = '=' not in x
+        else:
+            out.append(x)
+    return out
+
+
+def make(run, baselines, out, n_boot, alt=None):
+    """alt: (output folder of the run on the alternative labels, those labels) for T11, or None."""
     run, T = Path(run), Tables(out)
     if not (run / 'run_info.json').is_file():
         raise SystemExit(f'{run}/run_info.json not found: not a finished run of scripts/run_confirmatory.py')
@@ -344,6 +379,11 @@ def make(run, baselines, out, n_boot):
     classes = list(dict.fromkeys(s['class']))
     T.add('T1_design', 'Sessions, clips, minutes, cameras, tracks and students', s, 'summary_all.csv')
     t2_primary(run, T)
+    if alt:
+        info_alt = alt[0] / 'run_info.json'
+        if info_alt.is_file() and set(json.loads(info_alt.read_text()).get('labels_sha1') or {}) != set(classes):
+            raise SystemExit(f'{alt[0]}: its classes differ from those of {run}')
+        t11_alt_labels(*alt, T)
     t3_rules(run, T)
     t4_camera(run, T, n_boot)
     t5_lco(run, T, n_boot)
@@ -378,6 +418,8 @@ def main(argv=None):
     ap.add_argument('--emb', action='append', default=[], metavar='NAME=DIR',
                     help='with --run: embeddings of baseline NAME (Q, E or D take their recorded thresholds file; '
                     'other names need --tau ... in the passed-on arguments)')
+    ap.add_argument('--alt_labels', help='alternative labels (downloads/labels_alt): table T11, from the run in '
+                    '<run_root>_alt (made with --run where missing)')
     a, rest = ap.parse_known_args(argv)
     if rest and not a.run:
         ap.error(f'unknown arguments {rest} (only --run passes arguments on)')
@@ -390,16 +432,21 @@ def main(argv=None):
             baselines[e] = d
     for e in embs:
         baselines.setdefault(e, run.parent / f'{run.name}_{e}')
+    alt = (run.parent / f'{run.name}_alt', Path(a.alt_labels).resolve()) if a.alt_labels else None
+    if alt and not a.run and not (alt[0] / 'run_info.json').is_file():
+        raise SystemExit(f'{alt[0]} has no run on the alternative labels: add --run')
     if a.run:
         common = [*rest, '--n_boot', str(a.n_boot)]
         if not (run / 'run_info.json').is_file():
             RC.main([*common, '--out_root', str(run)])
+        if alt and not (alt[0] / 'run_info.json').is_file():  # the same runner, so the same guards
+            RC.main([*without_thresholds(common), '--labels_root', str(alt[1]), '--set', 'primary', '--skip_lco', '--out_root', str(alt[0])])
         for e, emb in embs.items():
             if not (baselines[e] / 'run_info.json').is_file():
                 thr = [] if '--tau' in rest else ['--thresholds_file', str(ROOT / RC.CALIB_DIR / f'thresholds_{e}.txt')]
                 RC.main([*common, *thr, '--emb_root', str(emb), '--ref_root', str(run),
                          '--out_root', str(baselines[e])])
-    T = make(run, baselines, a.out or run / 'paper_tables', a.n_boot)
+    T = make(run, baselines, a.out or run / 'paper_tables', a.n_boot, alt)
     print(f'{len(T.index)} tables / figures -> {T.out}' + ''.join(f'\nMISSING {m}' for m in T.missing))
 
 
