@@ -772,6 +772,8 @@ def main(argv=None):
         raise SystemExit(f'--out_root {out} is not empty: results are never overwritten or mixed '
                          '(use a new folder)')
     out.mkdir(parents=True, exist_ok=True)
+    # the replay calls of one gallery share one search per log (analysis.replay.cached_face_stats)
+    os.environ['REPLAY_STATS_CACHE'] = str(out / 'stats_cache')
     rep, acc, truth, cams, summ, lco_r, lco_t, lco_a = [], [], [], [], [], [], [], []
     for cls in a.classes:
         rp, ac, lco = r.run_class(cls, classes[cls])

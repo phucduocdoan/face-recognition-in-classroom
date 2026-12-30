@@ -5,8 +5,9 @@ Tab 1 (questions): cards built from downloads/review/questions.json (+ downloads
   made by scripts/make_review_questions.py. Answers autosave to downloads/review/answers.json.
 Tab 2 (labelling): one cluster at a time for downloads/labels/<class>/; reads and writes the same
   clusters.csv / labels.csv as tools/label_clusters (its load_state / save_labels are reused).
-Tab 3 (detection boxes): the 144-frame blind annotation set in downloads/det_annot/; same
-  labels/<annotator>/<frame_id>.json files as tools/annotate (no model output is ever shown).
+Tab 3 (detection boxes): the 144-frame annotation set in downloads/det_annot/; same labels/<annotator>/<frame_id>.json
+  files as tools/annotate. Blind (no model output) unless the annotator name ends in "_assisted": then an unsaved frame
+  starts from the SCRFD prefill plus the AI review, and each saved box records its origin.
 Tab 2 also has a merge review ("Gộp người": one anchor ID with all its candidate IDs (cosine >= 0.55) per step,
   answers in labels/<class>/merge_answers.csv; the older one-pair API /api/label/merge still works) and a review view ("Đã gán": assigned IDs, unsure / not-student clusters; unlabel, merge, unsure with undo).
 Tab 2 "Nhóm đề xuất" (/api/label/propose): groups of IDs that are probably one person (analysis/propose_persons.py),
@@ -1397,6 +1398,40 @@ def link_answer(data, cls, test_id, answer, cand_id=None, logs=None, show_all=Fa
 
 
 # ---------- detection annotation (tab 3) ----------
+# Annotators whose name ends in "_assisted" start from the SCRFD prefill and the AI review
+# (analysis/det_prefill.py); everyone else is blind and never sees model output.
+DET_FLAGS = ANN.FLAGS
+
+
+def det_assisted(annotator):
+    return annotator.endswith("_assisted")
+
+
+def _read_json(path, default):
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def det_assist(det, frame):
+    """(prefill boxes, AI-false ids, AI-missed boxes with ids m1.., AI flags by id, verdict) of one frame.
+    A frame without a readable AI review is "check"."""
+    pre = _read_json(Path(det) / "prefill" / f"{frame}.json", {}).get("boxes", [])
+    rev = _read_json(Path(det) / "ai_review" / f"{frame}.json", {})
+    false = {f"p{int(n)}" for n in rev.get("false", [])}
+    missed = []
+    for i, m in enumerate(rev.get("missed", []), 1):
+        x1, y1, x2, y2 = m["box"]
+        missed.append({"id": f"m{i}", "x1": x1, "y1": y1, "x2": x2, "y2": y2, "note": str(m.get("note", ""))})
+    flags = {f"p{int(n)}": [f for f in v if f in DET_FLAGS] for n, v in rev.get("flags", {}).items()}
+    return pre, false, missed, flags, "ok" if rev.get("verdict") == "ok" else "check"
+
+
+def det_order(det, ids):
+    """Assisted order: frames the AI marked "check" first (frame order kept inside each group)."""
+    v = {f: det_assist(det, f)[4] for f in ids}
+    return {"ids": sorted(ids, key=lambda f: v[f] != "check"), "check": [f for f in ids if v[f] == "check"]}
 def det_progress(det, annotator):
     done = []
     for p in (Path(det) / "labels" / annotator).glob("*.json"):
@@ -1410,14 +1445,44 @@ def det_progress(det, annotator):
 
 def det_load(det, annotator, frame):
     p = Path(det) / "labels" / annotator / f"{frame}.json"
-    if p.exists():
-        return json.loads(p.read_text())
-    return {"frame_id": frame, "boxes": [], "reviewed": False}
+    lab = json.loads(p.read_text()) if p.exists() else None
+    if not det_assisted(annotator):
+        return lab or {"frame_id": frame, "boxes": [], "reviewed": False}
+    pre, false, missed, flags, verdict = det_assist(det, frame)
+    if lab is None:
+        lab = {"frame_id": frame, "reviewed": False, "boxes": [
+            {**{k: b[k] for k in ("x1", "y1", "x2", "y2")}, **{f: f in flags.get(b["id"], ()) for f in DET_FLAGS},
+             "src": b["id"]} for b in pre]}
+    for b in lab["boxes"]:
+        b["ai_false"] = b.get("src") in false
+    seen = {b.get("src") for b in lab["boxes"]} | set(lab.get("rejected", []))
+    lab["suggestions"] = [m for m in missed if m["id"] not in seen]
+    lab["verdict"] = verdict
+    return lab
 
 
 def det_save(det, annotator, frame, obj):
     """Validates and writes one label file (same schema and path as tools/annotate); returns the stored dict."""
     lab = ANN.clean_label(obj, frame, annotator)
+    if det_assisted(annotator):
+        pre, _, missed, _, _ = det_assist(det, frame)
+        pre = {b["id"]: b for b in pre}
+        ai = {m["id"] for m in missed}
+        used = set()
+        for b, raw in zip(lab["boxes"], obj.get("boxes", [])):
+            src = raw.get("src")
+            if src in used or not (src in pre or src in ai):
+                b["origin"] = "user_added"
+                continue
+            used.add(src)
+            b["src"] = src
+            if src in ai:
+                b["origin"] = "ai_accepted"
+            else:
+                same = all(abs(b[k] - pre[src][k]) <= 0.5 for k in ("x1", "y1", "x2", "y2"))
+                b["origin"] = "prefill_kept" if same else "prefill_moved"
+        lab["assisted"] = True
+        lab["rejected"] = sorted({r for r in obj.get("rejected", []) if r in ai} - used)
     _atomic_write(Path(det) / "labels" / annotator / f"{frame}.json", json.dumps(lab, indent=1))
     return lab
 
@@ -1507,6 +1572,13 @@ def make_handler(dl):
                     return self.js(confirm_view(dl))
                 if u.path == "/api/det/frames":
                     return self.js(det_ids)
+                if u.path == "/api/det/assist":
+                    a = q.get("annotator", "")
+                    if not ANN.ANNOTATOR_RE.match(a):
+                        raise ValueError("bad annotator")
+                    if not det_assisted(a):
+                        return self.js({"assisted": False, "ids": det_ids, "check": []})
+                    return self.js({"assisted": True, **det_order(det, det_ids)})
                 if u.path == "/api/det/progress":
                     if not ANN.ANNOTATOR_RE.match(q.get("annotator", "")):
                         raise ValueError("bad annotator")

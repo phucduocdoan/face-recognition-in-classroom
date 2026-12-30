@@ -36,6 +36,8 @@ Newest first within each area. One line each: the decision, why, date.
 
 ## Data access
 
+- Detection set (144 frames) is annotated model-assisted, not blind: SCRFD prefill (never the YOLO detectors under test), AI review for false and missed boxes, the user verifies every frame; edits vs prefill are reported. Disclosed in the paper. User request, 2026-12-30.
+
 - After the audit (AI positives 15/16, negatives 8/16), lock the over-split labels and add an alternative label set (cosine top-1 links for unlinked test IDs) as a pre-declared sensitivity table T11, rather than a second review of about 250 items. User chose (a), 2026-12-30.
 
 - AI labelling: the user is busy and asked on 2026-12-29 that the AI do the identity labelling itself. Sonnet sub-agents answer "Ghép buổi" and "Nhóm đề xuất" through the hub API. Only confident links and merges are applied; unsure ones stay separate, which can only over-split. Every action is logged in downloads/labels/<cls>/ai_labelling_log.csv, with backups in *.before_ai_2026-12-29.csv. A human audit of a random sample is needed before locking, and the paper must disclose AI-assisted labelling plus the audit agreement (protocol deviation D3). This replaces "the machine never merges labels" (2026-12-24). (2026-12-29)

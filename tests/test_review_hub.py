@@ -717,6 +717,46 @@ def test_det_tab_rejects_bad_input(det):
     assert not (dl / 'det_annot/labels').exists()
 
 
+def test_det_assisted_prefill_suggestions_origin_and_anchoring(det):
+    dl, base = det
+    d = dl / 'det_annot'
+    (d / 'prefill').mkdir()
+    (d / 'ai_review').mkdir()
+    box = lambda i, x: {'id': i, 'x1': x, 'y1': 10, 'x2': x + 40, 'y2': 60, 'score': 0.8, 'source': 'scrfd'}
+    (d / 'prefill/f001.json').write_text(json.dumps({'boxes': [box('p1', 10), box('p2', 100), box('p3', 200)]}))
+    (d / 'ai_review/f001.json').write_text(json.dumps({'false': [3], 'flags': {'2': ['occluded']}, 'verdict': 'check',
+        'missed': [{'box': [300, 10, 340, 60], 'note': 'a'}, {'box': [400, 10, 440, 60], 'note': 'b'}]}))
+    (d / 'ai_review/f000.json').write_text(json.dumps({'verdict': 'ok'}))
+    get = lambda u: json.load(urllib.request.urlopen(base + u))
+    # check frames first for the assisted annotator only; frame list of the blind mode unchanged
+    assert get('/api/det/assist?annotator=U1_assisted') == {'assisted': True, 'ids': ['f001', 'f000'], 'check': ['f001']}
+    assert get('/api/det/assist?annotator=A')['ids'] == ['f000', 'f001']
+    assert get('/api/det/label?annotator=A&frame=f001') == {'frame_id': 'f001', 'boxes': [], 'reviewed': False}
+
+    lab = get('/api/det/label?annotator=U1_assisted&frame=f001')
+    p1, p2, p3 = lab['boxes']
+    assert [b['src'] for b in lab['boxes']] == ['p1', 'p2', 'p3'] and p3['ai_false'] and not p1['ai_false']
+    assert p2['occluded'] and [m['id'] for m in lab['suggestions']] == ['m1', 'm2'] and lab['verdict'] == 'check'
+    assert not (d / 'labels').exists()  # looking saves nothing
+
+    p2.update(x1=115, x2=155)  # moved; p3 deleted; m1 accepted; m2 rejected; one box drawn by the user
+    new = {'x1': 500, 'y1': 10, 'x2': 540, 'y2': 60}
+    m1 = {'x1': 300, 'y1': 10, 'x2': 340, 'y2': 60, 'src': 'm1'}
+    body = {'width': 1920, 'height': 1080, 'reviewed': True, 'boxes': [p1, p2, m1, new], 'rejected': ['m2']}
+    assert _put(base + '/api/det/label?annotator=U1_assisted&frame=f001', body)['ok']
+    saved = json.loads((d / 'labels/U1_assisted/f001.json').read_text())
+    assert [b['origin'] for b in saved['boxes']] == ['prefill_kept', 'prefill_moved', 'ai_accepted', 'user_added']
+    assert saved['rejected'] == ['m2'] and 'ai_false' not in saved['boxes'][0]
+    again = get('/api/det/label?annotator=U1_assisted&frame=f001')
+    assert len(again['boxes']) == 4 and again['suggestions'] == []
+
+    from analysis.det_eval import anchoring_report, load_labels
+    r = anchoring_report(d, 'U1_assisted').iloc[0]
+    assert (r.added, r.deleted, r.moved, r.unchanged) == (1, 1, 1, 1)
+    assert (r.ai_false, r.ai_false_deleted, r.ai_missed_accepted, r.ai_missed_rejected) == (1, 1, 1, 1)
+    assert len(load_labels(d / 'labels', 'U1_assisted')[0]) == 4
+
+
 # ---- auto-new after the last row (the page sends the existing actions) ----
 def _unlabelled_suggest_class(tmp_path):
     make_suggest_class(tmp_path)

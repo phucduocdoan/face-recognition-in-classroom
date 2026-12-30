@@ -21,7 +21,9 @@ Example:
 """
 
 import argparse
+import hashlib
 import itertools
+import os
 import pickle
 from pathlib import Path
 
@@ -32,6 +34,7 @@ import pandas as pd
 from analysis.logio import list_logs, load_log
 from config.settings import PRESETS
 from core.confirmation import Observation, confirm_by_recognitions, confirm_by_track_time
+from core import decision
 from core.decision import UNKNOWN, VOTE_NORMS, decide
 
 RULES = ("B0", "B1", "B2", "B3", "B4", "FAD")
@@ -59,6 +62,16 @@ class Gallery:
         self.index, self.labels = index, np.asarray([str(x) for x in labels], dtype=object)
         self.prototypes = False  # True for prototype_gallery (FAD variant)
         self._label_counts = None
+        self._fingerprint = None
+
+    @property
+    def fingerprint(self):
+        """sha1 of the vectors and labels (part of the key of the stats cache)."""
+        if self._fingerprint is None:
+            h = hashlib.sha1(np.ascontiguousarray(self.index.reconstruct_n(0, self.index.ntotal)))
+            h.update("\0".join(self.labels).encode())
+            self._fingerprint = h.hexdigest()
+        return self._fingerprint
 
     @property
     def label_counts(self):
@@ -112,8 +125,11 @@ def face_stats(gallery, embeddings, k, vote_norm="k"):
     vote_ratio, so acceptance later is score >= tau and score - second >= delta and vote >= rho.
     vote_norm "candidate": the vote is count / min(K, vectors of the candidate in the gallery).
     """
+    return _decide_rows(gallery, *gallery.search(embeddings, k), vote_norm)
+
+
+def _decide_rows(gallery, scores, labels, vote_norm):
     counts = gallery.label_counts if vote_norm == "candidate" else None
-    scores, labels = gallery.search(embeddings, k)
     cand, top, second, vote = [], [], [], []
     for s_row, l_row in zip(scores, labels):
         d = decide(list(zip(l_row, s_row)), -np.inf, -np.inf, 0.0, vote_norm, counts)
@@ -127,6 +143,33 @@ def face_stats(gallery, embeddings, k, vote_norm="k"):
         second=np.asarray(second),
         vote=np.asarray(vote),
     )
+
+
+def cached_face_stats(gallery, embeddings, k, vote_norm="k"):
+    """face_stats, saved under $REPLAY_STATS_CACHE (if set) so that later replay calls on the same
+    gallery, faces and K skip the search and decide(). The saved arrays are the computed ones, bit for
+    bit. A miss searches once and saves every vote_norm. The key covers the gallery vectors and labels,
+    the face embeddings, K, vote_norm, core/decision.py and the faiss version."""
+    root = os.environ.get("REPLAY_STATS_CACHE")
+    if not root:
+        return face_stats(gallery, embeddings, k, vote_norm)
+    h = hashlib.sha1(np.ascontiguousarray(embeddings))
+    h.update(repr((embeddings.shape, str(embeddings.dtype), int(k), gallery.fingerprint, faiss.__version__)).encode())
+    h.update(Path(decision.__file__).read_bytes())
+    paths = {v: Path(root) / f"{h.hexdigest()}_{v}.npz" for v in VOTE_NORMS}
+    if paths[vote_norm].exists():
+        with np.load(paths[vote_norm]) as z:
+            return {**{n: z[n] for n in z.files}, "cand": z["cand"].astype(object)}
+    scores, labels = gallery.search(embeddings, k)
+    Path(root).mkdir(parents=True, exist_ok=True)
+    out = {}
+    for v, path in paths.items():
+        out[v] = _decide_rows(gallery, scores, labels, v)
+        tmp = path.with_suffix(f".{os.getpid()}.tmp")
+        with open(tmp, "wb") as f:
+            np.savez(f, **{**out[v], "cand": out[v]["cand"].astype(str)})
+        os.replace(tmp, path)
+    return out[vote_norm]
 
 
 def accepted_mask(stats, tau, delta, rho):
@@ -189,7 +232,7 @@ class LogData:
     def stats(self, k, vote_norm="k"):
         key = k if vote_norm == "k" else (k, vote_norm)  # the key of the default stays k
         if key not in self._stats:
-            self._stats[key] = face_stats(self.gallery, self.emb, k, vote_norm)
+            self._stats[key] = cached_face_stats(self.gallery, self.emb, k, vote_norm)
         return self._stats[key]
 
 

@@ -4,6 +4,7 @@ import pytest
 
 from analysis.logio import random_identities, write_fake_log
 from analysis.replay import (
+    cached_face_stats,
     Gallery,
     LogData,
     accepted_faces,
@@ -354,3 +355,21 @@ def test_accepted_dump_separates_fad_variants(world):
     acc = []
     replay(prototype_gallery(world["gallery"]), entries(world), pts[-1:], accepted_out=acc)
     assert (pd.concat(acc).fad_prototypes == 1).all()
+
+
+def test_stats_cache_is_bit_identical_and_keyed_on_content(tmp_path, monkeypatch):
+    emb = random_identities(20, seed=3).astype(np.float32)
+    g = Gallery.from_arrays(random_identities(30, seed=1), [f"P{i % 3}" for i in range(30)])
+    plain = {v: face_stats(g, emb, 5, v) for v in ("k", "candidate")}
+    monkeypatch.setenv("REPLAY_STATS_CACHE", str(tmp_path / "cache"))
+    cached_face_stats(g, emb, 5)  # miss: saves both vote norms
+    assert len(list((tmp_path / "cache").glob("*.npz"))) == 2
+    monkeypatch.setattr(g, "search", lambda *a, **kw: pytest.fail("searched again"))
+    for v, want in plain.items():
+        got = cached_face_stats(g, emb, 5, v)
+        assert got["cand"].dtype == object
+        for name in want:
+            assert got[name].dtype == want[name].dtype and np.array_equal(got[name], want[name])
+    other = Gallery.from_arrays(random_identities(30, seed=2), [f"P{i % 3}" for i in range(30)])
+    cached_face_stats(other, emb, 5)  # another gallery: new entries
+    assert len(list((tmp_path / "cache").glob("*.npz"))) == 4

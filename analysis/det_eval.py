@@ -9,6 +9,7 @@ highest IoU >= iou (one-to-one); failing that it may match an ignored box; else 
 AP@iou: all-point interpolated, over all detections (any score) of the group.
 Groups: all, camera, tod, size bin (GT height for recall, detection height for precision/FP),
 viewpoint (profile vs frontal, recall only).
+Annotators named *_assisted also get the anchoring report (edits against the prefill and AI review).
 Run: python -m analysis.det_eval --labels downloads/det_annot/labels --annotator A --pred p.csv \
   --frames downloads/det_annot/frames.csv --out_dir out
 """
@@ -228,17 +229,83 @@ def evaluate(gt, preds, frames, score_thr=0.25, iou=0.5):
     return summary, gt, preds
 
 
+def anchoring_report(det_dir, annotator, moved_iou=0.9, link_iou=0.5):
+    """How the final labels of an assisted annotator differ from the SCRFD prefill and the AI review,
+    over reviewed frames. A final box is linked to its prefill box by "src"; boxes without one (e.g.
+    deleted and redrawn) are linked greedily at IoU >= link_iou. Returns a per-frame DataFrame."""
+    det_dir = Path(det_dir)
+    xy = ("x1", "y1", "x2", "y2")
+    rows = []
+    for p in sorted((det_dir / "labels" / annotator).glob("*.json")):
+        lab = json.loads(p.read_text())
+        if not lab.get("reviewed"):
+            continue
+        fr = lab["frame_id"]
+        pre = {b["id"]: b for b in json.loads((det_dir / "prefill" / f"{fr}.json").read_text())["boxes"]}
+        rp = det_dir / "ai_review" / f"{fr}.json"
+        rev = json.loads(rp.read_text()) if rp.exists() else {}
+        pairs, rest, accepted = [], [], set()
+        free = dict(pre)
+        for b in lab["boxes"]:
+            src = b.get("src") or ""
+            if src in free:
+                pairs.append((b, free.pop(src)))
+            elif src.startswith("m"):
+                accepted.add(src)
+            else:
+                rest.append(b)
+        added = 0
+        for b in rest:
+            ids = list(free)
+            m = iou_matrix([[b[k] for k in xy]], [[free[i][k] for k in xy] for i in ids])[0] if ids else np.array([])
+            if m.size and m.max() >= link_iou:
+                pairs.append((b, free.pop(ids[int(m.argmax())])))
+            else:
+                added += 1
+        moved = sum(iou_matrix([[a[k] for k in xy]], [[b[k] for k in xy]])[0, 0] < moved_iou for a, b in pairs)
+        false = {f"p{int(n)}" for n in rev.get("false", [])}
+        n_missed = len(rev.get("missed", []))
+        rows.append(
+            {
+                "frame_id": fr,
+                "n_prefill": len(pre),
+                "n_final": len(lab["boxes"]),
+                "added": added,
+                "deleted": len(free),
+                "moved": int(moved),
+                "unchanged": len(pairs) - int(moved),
+                "ai_false": len(false & set(pre)),
+                "ai_false_deleted": len(false & set(free)),
+                "ai_missed": n_missed,
+                "ai_missed_accepted": len(accepted),
+                "ai_missed_rejected": n_missed - len(accepted),
+            }
+        )
+    cols = ["frame_id", "n_prefill", "n_final", "added", "deleted", "moved", "unchanged", "ai_false",
+            "ai_false_deleted", "ai_missed", "ai_missed_accepted", "ai_missed_rejected"]
+    return pd.DataFrame(rows, columns=cols)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--labels", required=True)
     ap.add_argument("--annotator", required=True)
-    ap.add_argument("--pred", required=True)
+    ap.add_argument("--pred", default=None, help="without it only the anchoring report is printed")
     ap.add_argument("--frames", default=None, help="frames.csv (for camera / time-of-day strata)")
     ap.add_argument("--out_dir", default=None)
     ap.add_argument("--score_thr", type=float, default=0.25)
     ap.add_argument("--iou", type=float, default=0.5)
     ap.add_argument("--min_h", type=float, default=10.0)
     a = ap.parse_args()
+    if a.annotator.endswith("_assisted"):
+        rep = anchoring_report(Path(a.labels).parent, a.annotator)
+        print(f"edits vs prefill over {len(rep)} reviewed frames:")
+        print(rep.drop(columns="frame_id").sum().to_string())
+        if a.out_dir:
+            Path(a.out_dir).mkdir(parents=True, exist_ok=True)
+            rep.to_csv(Path(a.out_dir) / "det_anchoring.csv", index=False)
+    if not a.pred:
+        return
     gt, frames = load_labels(a.labels, a.annotator, a.frames, a.min_h)
     preds = pd.read_csv(a.pred)
     summary, gt_m, preds_m = evaluate(gt, preds, frames, a.score_thr, a.iou)

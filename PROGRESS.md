@@ -29,7 +29,9 @@ Revise and extend the IJIES paper (strategy A, see DECISIONS.md) using all downl
 
 ## Next
 
-0. Waiting on the advisor: IJIES deadline, and whether risk-controlled attendance goes into this revision or a second paper (notes/followup_literature.md "Novelty plan"). If it goes in, pre-declare it as a further deviation before the labels-locked tag.
+- RUNNING: make_paper_tables --run (task log downloads/logs_tables_2026-12-30.out). Model-assisted detection annotation built (uncommitted; lane: full suite 342 passed): analysis/det_prefill.py, downloads/det_annot/{prefill,ai_review}/ (3895 SCRFD boxes; AI: 422 false, 53 missed, 143/144 frames "check"), hub tab 3 annotator U1_assisted with prefill and origin tracking, det_eval anchoring report, protocol doc section "Model-assisted mode". WAITING ON USER to verify 144 frames in tab 3.
+
+0. Advisor (2026-12-30): the deadline is still far off. Open: whether risk-controlled attendance goes into this revision (now post-lock, so exploratory) or a second paper. Earlier note: IJIES deadline, and whether risk-controlled attendance goes into this revision or a second paper (notes/followup_literature.md "Novelty plan"). If it goes in, pre-declare it as a further deviation before the labels-locked tag.
 1. Run the tables: make_paper_tables.py --run --emb Q=... --emb E=... --emb D=... --alt_labels downloads/labels_alt (see step 3 for the emb paths). Labels must not change any more.
 2. Lock: run_confirmatory.py --write_locks docs/confirmatory_locks.sha1, commit, tag confirmatory-labels-locked (4 labels.csv). Never replay X/Y/Z/W before both tags.
 3. One command: .venv/bin/python scripts/make_paper_tables.py --run --emb Q=downloads/logs_emb/QCFace_ir100 --emb E=downloads/logs_emb/E_adaface_ir101_webface12m --emb D=downloads/logs_emb/D_arcface_r100_ms1mv3. Adjudicated numbers (12.3) are manual.

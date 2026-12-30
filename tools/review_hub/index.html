@@ -72,12 +72,14 @@
 
 <section id="paneD" hidden>
   <div class="bar" id="dbar">
-    <b id="dfid"></b><span id="dprog"></span><span id="dcnt"></span><span id="dsel"></span>
+    <b id="dfid"></b><span id="dprog"></span><span id="dcnt"></span><span id="dsel"></span><b id="dver"></b>
+    <label>Tên người gán <input id="dwho" size="14"></label>
   </div>
   <details class="help" id="dhelp">
     <summary>Cách làm (bấm để mở)</summary>
     <p>Kéo chuột trên chỗ trống để <b>vẽ khung quanh mỗi khuôn mặt</b>, kể cả mặt nhỏ, mờ hoặc nghiêng. Kéo khung để di chuyển, kéo ô vuông nhỏ ở cạnh/góc để đổi cỡ.
     Lăn chuột để phóng to, giữ Space và kéo để dịch ảnh. Khi đã vẽ hết mặt trong ảnh (ảnh không có mặt nào thì cũng được), bấm <b>Xong ảnh này</b> (Enter). Ảnh tự lưu sau mỗi thay đổi.</p>
+    <p>Với tên kết thúc bằng <b>_assisted</b>, máy đã vẽ sẵn khung: hãy kiểm tra <b>cả ảnh</b>, xóa khung không phải mặt (khung <b>"AI: sai?"</b> là khung AI nghi ngờ), chỉnh khung lệch, vẽ thêm mặt còn thiếu. Khung nét đứt <b>"AI: thiếu?"</b>: bấm vào để nhận, bấm × để bỏ.</p>
   </details>
   <div id="dcv"><canvas id="dc"></canvas></div>
   <div id="dbtns" class="btns">
