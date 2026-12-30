@@ -21,7 +21,7 @@ Revise and extend the IJIES paper (strategy A, see DECISIONS.md) using all downl
 - Classes (user-confirmed): X 10/07 m → 15/07, 17/07 m; Y 10/07 a → 17/07 a; Z 11/07 a → 16/07 a; W 11/07 m → 18/07, 25/07 m. Not used: 16/06 a (demo), 16/07 m, 17/07 evening.
 - AI labelling pass done 2026-12-29 (DECISIONS "AI labelling"): IDs X 85→82, Y 172→130, Z 142→84, W 222→149. Logs downloads/labels/<c>/ai_labelling_log.csv; backups *.before_ai_2026-12-29.csv. Unsure items left apart (X 26, Y 78, Z 29, W 102).
 - Audit done 2026-12-30 (analysis/ai_audit_score.py): agreement 23/32 = 0.72 [0.55, 0.84]; AI positives 15/16, negatives 8/16. Overturned decisions applied (IDs X 81, Y 129, Z 81, W 149). User chose (a): lock over-split labels + alt label set (T11), recorded in D3 and DECISIONS.
-- RUNNING: sonnet lane splits AI links Y16→Y15 and Z14→Z13 (frame clashes), writes analysis/label_clash_check.py, analysis/make_alt_labels.py (downloads/labels_alt), and --labels_root / --alt_labels plumbing + T11 in run_confirmatory/make_paper_tables (synthetic tests only). Then: review, commit, lock, tag, run tables.
+- Labels LOCKED 2026-12-30: docs/confirmatory_locks.sha1 (364 files incl. 4 labels.csv + 4 labels_alt), tag confirmatory-labels-locked. Final IDs X 81, Y 129, Z 81, W 149 (after the Y16/Z14 clash splits Y and Z are one higher; see the labels). Remaining clustering clashes reported in D3, not fixed.
 - Hub: .venv/bin/python tools/review_hub/server.py → 127.0.0.1:8890 (dies with the session). Overview: .venv/bin/python -m http.server 8891 --bind 127.0.0.1 --directory downloads/preview/classes.
 - Profile-only flag: analysis/face_pose.py; 15 IDs flagged (X 1, Y 1, Z 2, W 11); hub hides them by default.
 - test_e2e_four_classes failed once in a full run, passed alone (possibly flaky, cause unknown).
@@ -30,7 +30,7 @@ Revise and extend the IJIES paper (strategy A, see DECISIONS.md) using all downl
 ## Next
 
 0. Waiting on the advisor: IJIES deadline, and whether risk-controlled attendance goes into this revision or a second paper (notes/followup_literature.md "Novelty plan"). If it goes in, pre-declare it as a further deviation before the labels-locked tag.
-1. After the lane: run label_clash_check (expect none), write locks (incl. alt labels), commit, tag confirmatory-labels-locked.
+1. Run the tables: make_paper_tables.py --run --emb Q=... --emb E=... --emb D=... --alt_labels downloads/labels_alt (see step 3 for the emb paths). Labels must not change any more.
 2. Lock: run_confirmatory.py --write_locks docs/confirmatory_locks.sha1, commit, tag confirmatory-labels-locked (4 labels.csv). Never replay X/Y/Z/W before both tags.
 3. One command: .venv/bin/python scripts/make_paper_tables.py --run --emb Q=downloads/logs_emb/QCFace_ir100 --emb E=downloads/logs_emb/E_adaface_ir101_webface12m --emb D=downloads/logs_emb/D_arcface_r100_ms1mv3. Adjudicated numbers (12.3) are manual.
 4. Fill notes/response_letter_draft.md and notes/new_results_for_paper.md (private); ethics (R2.7) must now also cover the AI viewing of faces.
