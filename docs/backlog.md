@@ -2,6 +2,10 @@
 
 One entry per decision: what, why, source, how to undo. Newest first.
 
+## 2026-12-30 overnight run 2 (response-letter TODOs)
+
+(entries added during the run)
+
 ## 2026-12-30 overnight run
 
 - The A run finished (19:38) but the guard refused baseline Q because PROGRESS.md had one uncommitted line (my edit). Chosen: commit the logs and rerun make_paper_tables --run, which reuses the finished A output; recorded as D5. Why: rule 2a (plumbing, no computation). Undo: delete downloads/confirmatory and rerun from scratch.

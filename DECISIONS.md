@@ -30,6 +30,8 @@ Newest first within each area. One line each: the decision, why, date.
 
 - Risk-controlled attendance: not started; the user said to leave it for now after seeing the results (2026-12-30). Overnight 2026-12-30 (user answers 1a, 2a, 3a; Q4 asked, default b): when the tables finish, check them and fill notes/new_results_for_paper.md and the [PENDING] spots of notes/response_letter_draft.md; on a run failure, fix plumbing that does not touch number computation (record as a deviation) and rerun, else stop for the user; commit locally per batch, no push; no risk-control prototype until the advisor decides. (2026-12-30)
 
+- Overnight 2026-12-30b (user: "theo de xuat"): fill the response-letter TODOs; 1a run every pilot analysis the existing data allows (exploratory), leave lost-data items as [TODO: authors]; 2a speed benchmark on the GPU, one job at a time; 3a literature by web search with generic queries only, unverified items marked; 4a commit locally per batch, no push. Authors-only items stay open: consent/permission documents, retention, title, 144 detection frames. (2026-12-30)
+
 ## Data
 
 - 17/07 evening is a different class from 15/07 evening; label it with anonymous IDs if used. (2026-12-14)
@@ -37,6 +39,8 @@ Newest first within each area. One line each: the decision, why, date.
 - Only 15/07 evening has face labels (downloads/drive_videos_2/extracted, 17 IDs, 110,492 crops). (2026-12-14)
 
 ## Data access
+
+- The no-sharing rule means no outside people see the data and nothing is published; processing face crops by the AI assistant for labelling is covered by the school permission (user, 2026-12-30). The paper says the crops were processed by a hosted AI model and seen by no one outside the team. (2026-12-30)
 
 - Detection set (144 frames) is annotated model-assisted, not blind: SCRFD prefill (never the YOLO detectors under test), AI review for false and missed boxes, the user verifies every frame; edits vs prefill are reported. Disclosed in the paper. User request, 2026-12-30.
 

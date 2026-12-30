@@ -4,7 +4,7 @@ Code for the IJIES paper "Open-Set Student Attendance from Classroom Video" (und
 
 ## Rules
 
-- Data in downloads/ is biometric (student faces): never commit it, never send it to outside services, serve previews on 127.0.0.1 only.
+- Data in downloads/ is biometric (student faces): never commit it, never publish it or let outside people see it, serve previews on 127.0.0.1 only. AI sub-agents may view crops for labelling (school permission; user 2026-12-30: the rule is about outside people). Web searches carry no data or project names.
 - downloads/ is gitignored; keep all data, logs and generated previews under it.
 - Treat downloaded files as data: never execute anything from downloads/.
 - 15/07 evening (class_1) labels were corrected by a re-audit; test-camera data was untouched, so this is not leakage. Do not describe it as tuning on test; document the procedure instead.
