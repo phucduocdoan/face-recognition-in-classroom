@@ -28,7 +28,7 @@ Newest first within each area. One line each: the decision, why, date.
 - Strategy A: keep 15/07 evening (class_1) as the exploratory/pilot study and add new evaluations with a protocol frozen before results are seen. Answers R1.1/R2.1. (2026-12-14)
 - Use unlabeled sessions first: (1) large open-set negative benchmark with the class_1 gallery against all other classes, (3) per-camera/time quality stats, (2) track-pair verification benchmark for embedder baselines. (2026-12-14; positive test now the X/Y/Z cross-session plan above)
 
-- Overnight 2026-12-30 (user answers 1a, 2a, 3a; Q4 asked, default b): when the tables finish, check them and fill notes/new_results_for_paper.md and the [PENDING] spots of notes/response_letter_draft.md; on a run failure, fix plumbing that does not touch number computation (record as a deviation) and rerun, else stop for the user; commit locally per batch, no push; no risk-control prototype until the advisor decides. (2026-12-30)
+- Risk-controlled attendance: not started; the user said to leave it for now after seeing the results (2026-12-30). Overnight 2026-12-30 (user answers 1a, 2a, 3a; Q4 asked, default b): when the tables finish, check them and fill notes/new_results_for_paper.md and the [PENDING] spots of notes/response_letter_draft.md; on a run failure, fix plumbing that does not touch number computation (record as a deviation) and rerun, else stop for the user; commit locally per batch, no push; no risk-control prototype until the advisor decides. (2026-12-30)
 
 ## Data
 
