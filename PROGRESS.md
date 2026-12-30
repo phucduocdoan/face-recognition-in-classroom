@@ -29,13 +29,11 @@ Revise and extend the IJIES paper (strategy A, see DECISIONS.md) using all downl
 
 ## Next
 
-- STOPPED (2026-12-30 20:40): DISK FULL on /mnt/ssd (shared, 1.8T, ~560 MB free; / has 69 GB). Done: A (downloads/confirmatory), alt (downloads/confirmatory_alt), baseline Q (downloads/confirmatory_Q). Baseline E stopped in class Z (OSError no space, build_track_gallery np.save; log downloads/logs_tables_2026-12-30d.out); D and paper_tables not run. Baselines lock written (e9c9da5, D5). WAITING ON USER to free space. Biggest own reproducible files: embeddings.npy in */*_src of downloads/confirmatory{,_Q,_E} (~17 GB; only removed_identities.txt there is read by make_paper_tables). Then delete the partial downloads/confirmatory_E and rerun the make_paper_tables command (step 3 + --alt_labels downloads/labels_alt); it reuses A, alt, Q. Do not edit tracked files while it runs.
+- DONE 2026-12-30 22:47: full confirmatory run (A downloads/confirmatory, alt, Q, E, D). Tables downloads/confirmatory/paper_tables (T1-T11, README). Disk was full: user approved deleting */*_src/embeddings.npy (reproducible) of A, Q, E. Results summarised in notes/new_results_for_paper.md section 1; response letter [PENDING] spots filled (2 left: the legend line and the pairs bootstrap, not X/Y/Z/W). Headline: primary recall_id 0.809 [0.756, 0.861], precision 0.754, 68 false attendances; beats B2 on recall (+0.113), NOT better than FAD hits 3 (precision +0.120 for FAD, F1 diff n.s.); leave-camera-out -0.097 recall; alt labels recall 0.683, precision 0.837.
 
 0. Advisor (2026-12-30): the deadline is still far off. Open: whether risk-controlled attendance goes into this revision (now post-lock, so exploratory) or a second paper. Earlier note: IJIES deadline, and whether risk-controlled attendance goes into this revision or a second paper (notes/followup_literature.md "Novelty plan"). If it goes in, pre-declare it as a further deviation before the labels-locked tag.
-1. Run the tables: make_paper_tables.py --run --emb Q=... --emb E=... --emb D=... --alt_labels downloads/labels_alt (see step 3 for the emb paths). Labels must not change any more.
-2. Lock: run_confirmatory.py --write_locks docs/confirmatory_locks.sha1, commit, tag confirmatory-labels-locked (4 labels.csv). Never replay X/Y/Z/W before both tags.
-3. One command: .venv/bin/python scripts/make_paper_tables.py --run --emb Q=downloads/logs_emb/QCFace_ir100 --emb E=downloads/logs_emb/E_adaface_ir101_webface12m --emb D=downloads/logs_emb/D_arcface_r100_ms1mv3. Adjudicated numbers (12.3) are manual.
-4. Fill notes/response_letter_draft.md and notes/new_results_for_paper.md (private); ethics (R2.7) must now also cover the AI viewing of faces.
+1. Ask the user: tag confirmatory-results-v1 (protocol section 15 step 6) and push. Then write the paper text from notes/new_results_for_paper.md section 1 (state that FAD hits 3 has better precision). Ethics (R2.7) must also cover the AI viewing of faces. Adjudicated numbers (12.3) are manual.
+2. Check before any camera claim: F90136076 precision 0.23 (T4) is probably labels (per-camera truth), not the camera.
 5. Optional: detection annotation (hub tab 3); nice-to-haves in docs/backlog.md.
 
 ## Done (since last commit)
