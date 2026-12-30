@@ -2,6 +2,11 @@
 
 One entry per decision: what, why, source, how to undo. Newest first.
 
+## 2026-12-30 overnight run
+
+- The A run finished (19:38) but the guard refused baseline Q because PROGRESS.md had one uncommitted line (my edit). Chosen: commit the logs and rerun make_paper_tables --run, which reuses the finished A output; recorded as D5. Why: rule 2a (plumbing, no computation). Undo: delete downloads/confirmatory and rerun from scratch.
+- Q4 (risk-controlled attendance prototype) not started: the user asked what it meant and did not answer; default b. Change: tell me "4a".
+
 ## 2026-12-16 overnight run 2
 
 - APPROVED by the user 2026-12-16: normalised vote is the primary rule. Was (Opus review, finding 1): vote >= 0.8 of K=200 means a student with fewer than 160 gallery vectors can never be confirmed by B2/B3/B4. Measured (downloads/results/vote_floor/README.md): 52 of 176 clusters seen in a test session (30%) have < 160 vectors (upper bound, clusters are not people). Variant (b), vote = count / min(K, vectors of the candidate), is identical to the current rule on the real class_1 gallery; with students thinned to 25-150 vectors the current rule confirms 0/51 and (b) with B4 n_min=3 25-46/51, with no extra false attendance. Main agent recommendation: B4 n_min=3 with (b) as primary, the frozen paper B2 reported unchanged next to it (the lane agent preferred (b) as sensitivity only). Being implemented as an option, default off.

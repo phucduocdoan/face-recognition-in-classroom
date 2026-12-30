@@ -343,6 +343,11 @@ D4 (2026-12-30): replay speed-up, code only.
 - Check: a fresh run of class X with the new code (downloads/confirmatory_verifyX) gave byte-identical replay_*_full.csv and accepted_*_full.csv for all 10 configurations (B0, B1, B2, B2vn, B3, B4, B4n3, B4n3vn, FAD, FAD with prototypes) compared with the run before the change. GPU search and thread limits were rejected because they change FAISS output bits.
 - When: after the tag confirmatory-labels-locked. Before the change, only class X with embedder A had been replayed (downloads/confirmatory_partial_2026-12-30). Those results were not looked at before the rerun.
 
+D5 (2026-12-30): run bookkeeping, no code or data change.
+
+- What: during the embedder A run (started at commit 92a765f with a clean tree; the guard passed), the main agent edited one line of PROGRESS.md (the work log). The A run finished normally, but its run_info.json says "dirty": true, and the guard then refused the next run (baseline Q). PROGRESS.md is read by no script.
+- Fix: the log edits were committed and make_paper_tables.py --run was started again; it reuses the finished A run (downloads/confirmatory) and runs only the missing baselines and the alternative-label run. No numbers were looked at before the rerun except the A log tail that the runner prints.
+
 ## 16. What is exploratory
 
 - The 15/07 evening class_1 pilot and its reconstructed gallery (gallery_src07), the 12 class_1-gallery negatives, and everything in section 1a.
