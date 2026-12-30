@@ -4,7 +4,13 @@ One entry per decision: what, why, source, how to undo. Newest first.
 
 ## 2026-12-30 overnight run 2 (response-letter TODOs)
 
-(entries added during the run)
+- Disk: the user asked to clean with their dev-toolkit repo; a sonnet agent deleted 31 GB of old pytest temp dirs (>2 days, other sessions' scratchpads), pruned uv and pip caches. Not undoable, all regenerable. Bigger candidates left for the user (Fake-Data-Generator 66 GB, .cache/uv 19 GB, miniconda3 16 GB, tmp-qa 14 GB).
+- v1 embedders B, C, F, G, H, I: weights exist in models/embedders, so they were re-embedded on the 15 Jul pilot only (downloads/logs_emb/<model>, ~560 MB) instead of leaving [TODO: authors]. Tables use candidate-vote points, the sweep plain-vote points. Undo: delete those dirs and the rows.
+- Code review (Opus) found 8 issues; all fixed in f1b70fa. "Present" on the pilot = an aligned face on a labelled track (34 student-clips, v1 said 35); this also changed scripts/calibrate_baselines.py pilot_run, so rerunning the baseline calibration could now pick other points. Locked thresholds (docs/baseline_thresholds.md) and the confirmatory runs are unchanged. Undo: revert that hunk.
+- L1b had put its scripts under downloads/results/pilot_rules and ran them there (against the repo rule); moved to analysis/pilot_rules.py and deleted the copies.
+- Speed benchmark: ran on an idle GTX 1080 Ti (the other user's job had ended); 1 stream 29.6 FPS, 4 streams 9.8 FPS per stream, so "real-time on 4 cameras" does not hold on this machine. Flat vs HNSW search not rerun (left [TODO: authors]). One F90136126 clip has only 269 frames; a second F90136076 clip was used as the 4th stream.
+- Literature: limited web search (17 generic queries); no classroom-video open-set benchmark found; notes/followup_literature.md names the wrong first author for the Watchlist Challenge 2024 (Kasım, not Gunther) - not edited.
+- baseline_calib_ungated/pilot_selected_pilot.csv still uses the old presence definition (not rerun).
 
 ## 2026-12-30 overnight run
 
