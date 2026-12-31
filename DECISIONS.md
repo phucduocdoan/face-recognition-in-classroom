@@ -2,6 +2,10 @@
 
 Newest first within each area. One line each: the decision, why, date.
 
+## Annotators
+
+- Identity confirmation, label review and the AI audit are described as done by student annotators from the faculty (user 2026-12-31). Number of annotators and their confidentiality agreement: authors to supply.
+
 ## Paper strategy
 
 - Primary rule for X/Y/Z: B4 n_min=3, gap 0, frozen tau/delta/rho/K, with the normalised vote (count / min(K, candidate's gallery vectors); preset conf_b4_n3_vn), NO gallery pose gate; frozen paper B2 reported next to it. Why: with the plain vote a student with < 160 gallery vectors can never be accepted; the useful part of the gate is already implied by aligned=1. Baselines use the same vote. (user, 2026-12-16)

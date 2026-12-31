@@ -87,3 +87,4 @@ notes/response_letter_draft.md
 notes/new_results_for_paper.md
 notes/drafts/
 .pytest_tmp/
+notes/*.before_*.md
